@@ -10,10 +10,16 @@
 # estimator: ML/REML for Gaussian; ML_Laplace for discrete outcomes.
 # residual: Gaussian residual covariance structure. Discrete outcomes
 #   use their identified observation models, not a fitted Gaussian residual.
-gt_fit <- function(data, outcomes, design, family = gt_family("gaussian"),
+gt_fit <- function(data, outcomes, design = NULL, family = gt_family("gaussian"),
                    estimator = NULL, covariance = "unstructured", residual = NULL,
-                   control = gt_control()) {
-  if (!inherits(design, "gt_design")) stop("Use gt_design() to declare the design.", call. = FALSE)
+                   control = gt_control(), formula = NULL, measured = NULL) {
+  if (missing(outcomes)) outcomes <- NULL
+  arguments <- .gt_formula_arguments(data, outcomes, design, family, !missing(family),
+                                     formula, measured)
+  data <- arguments$data
+  outcomes <- arguments$outcomes
+  design <- arguments$design
+  family <- arguments$family
   if (!is.data.frame(data) || !nrow(data) || anyDuplicated(names(data)))
     stop("data must be a nonempty data frame with unique column names.", call. = FALSE)
   outcomes <- .gt_design_names(outcomes, "outcomes")
@@ -43,8 +49,9 @@ gt_fit <- function(data, outcomes, design, family = gt_family("gaussian"),
     if (!identical(estimator, "ML_Laplace"))
       stop("Discrete fitting currently uses ML_Laplace; Gaussian REML does not apply.", call. = FALSE)
     if (!is.null(residual)) stop("Do not specify a Gaussian residual covariance for discrete outcomes.", call. = FALSE)
+    call <- if (is.null(design$batch)) NULL else .gt_batch_model(data, design)
     result <- .gt_fit_discrete(resolved$data, outcomes, design, families,
-                               covariance = covariance, control = control$discrete)
+                               covariance = covariance, control = control$discrete, call = call)
     if (isFALSE(result$converged))
       warning("Discrete fit did not converge under numerical acceptance checks. Inspect gt_diagnostics(fit); coefficients and D studies are unavailable until the fit is numerically accepted.", call. = FALSE)
   }
@@ -65,15 +72,9 @@ gt_fit <- function(data, outcomes, design, family = gt_family("gaussian"),
   result$family <- families
   result$outcomes <- outcomes
   if (is.null(result$design)) result$design <- design
-  # The Gaussian engine records what it did with a declared batch. No other
-  # engine models one, and that is recorded for this fit whatever state the
-  # design arrived with.
-  if (!is.null(design$batch) && !all(kinds == "gaussian"))
-    result$design$batch_model <- list(modelled = FALSE,
-      reason = "the call effect is estimated for Gaussian outcomes only")
   result$estimator <- estimator
   result$data <- resolved$data
-  result$call <- match.call()
+  result$call <- .gt_recorded_call(match.call(), arguments)
   result$N <- nrow(data)
   result$D <- length(outcomes)
   result$control <- control
@@ -84,8 +85,74 @@ gt_fit <- function(data, outcomes, design, family = gt_family("gaussian"),
   # studies remain available after the modelled data is dropped. It records
   # what was observed; it never stands in for data that was checked.
   result$panel <- .gt_panel_summary(resolved$data, design)
-  class(result) <- unique(c("gt_fit", class(result)))
+  # Bind later supplied bootstrap data to the fitted observations even when
+  # retention drops them. The signature keeps no row values or identifiers.
+  result[["observation_identity"]] <- .gt_model_data_identity(
+    .gt_model_data_canonical(resolved$data, design, outcomes, families))
+  # One class vector for every engine: the engine subclass first, then gt_fit,
+  # so that methods dispatch on either and no backend label leaks into class().
+  class(result) <- c(if (all(kinds == "gaussian")) "gt_gaussian_fit" else "gt_discrete_fit", "gt_fit")
   .gt_apply_retention(result, control$retain)
+}
+
+# Canonical modeled columns, in fitted row order. Row names, unused columns,
+# factor storage and unused factor levels do not change the observations.
+# Numeric identifiers retain their exact values, independent of display options.
+# Integer/double storage is equivalent; factor/character labels are equivalent.
+# Numeric identifiers and their printed labels are deliberately distinct.
+# Binary values here are already the codes resolved by gt_fit().
+.gt_model_data_canonical <- function(data, design, outcomes, families) {
+  variables <- c(design$object, design$facets)
+  values <- lapply(data[variables], function(x) {
+    if (is.factor(x) || is.character(x)) return(enc2utf8(as.character(x)))
+    if (typeof(x) %in% c("integer", "double")) {
+      x <- as.double(x)
+      x[which(x == 0)] <- 0
+      return(x)
+    }
+    if (is.complex(x)) {
+      real <- Re(x)
+      imaginary <- Im(x)
+      real[which(real == 0)] <- 0
+      imaginary[which(imaginary == 0)] <- 0
+      return(complex(real = real, imaginary = imaginary))
+    }
+    if (is.logical(x)) return(as.logical(x))
+    if (is.raw(x)) return(as.raw(x))
+    stop("Unsupported design identifier type for observation identity.", call. = FALSE)
+  })
+  for (outcome in outcomes) {
+    x <- data[[outcome]]
+    values[[outcome]] <- if (families[[outcome]]$family == "gaussian") as.double(x) else
+      if (families[[outcome]]$family == "binary") as.integer(x) else enc2utf8(as.character(x))
+    # R's exact comparison treats signed zero as the same numeric value;
+    # the byte signature must make the same decision.
+    if (is.double(values[[outcome]])) values[[outcome]][which(values[[outcome]] == 0)] <- 0
+  }
+  values
+}
+
+# A versioned byte representation, independent of R's serialization header,
+# locale and machine endianness. Lengths and missingness distinguish empty
+# values and literal "NA" labels. tools ships with R; no hash package is needed.
+.gt_model_data_identity <- function(values) {
+  connection <- rawConnection(raw(), "wb")
+  on.exit(close(connection), add = TRUE)
+  writeBin("Gtheory4LLM-modeled-data-v2", connection)
+  writeBin(as.integer(length(values)), connection, size = 4L, endian = "big")
+  for (name in names(values)) {
+    x <- values[[name]]
+    writeBin(enc2utf8(name), connection)
+    writeBin(typeof(x), connection)
+    writeBin(as.double(length(x)), connection, size = 8L, endian = "big")
+    writeBin(as.raw(is.na(x)), connection)
+    if (anyNA(x)) x[is.na(x)] <- if (is.character(x)) "" else if (is.integer(x)) 0L else 0
+    if (is.character(x) || is.raw(x)) writeBin(x, connection) else
+      writeBin(x, connection, size = if (is.complex(x)) 16L else
+        if (is.integer(x) || is.logical(x)) 4L else 8L, endian = "big")
+  }
+  list(version = 2L, algorithm = "sha256",
+       sha256 = unname(tools::sha256sum(bytes = rawConnectionValue(connection))))
 }
 
 # Level counts, row count, and observed cell replication for the fitted panel.
@@ -159,6 +226,9 @@ gt_fit <- function(data, outcomes, design, family = gt_family("gaussian"),
 
 .gt_strip_observations <- function(object) {
   if (methods::is(object, "MxModel") && !is.null(object@data)) object@data <- NULL
+  # An lme4 model carries its model frame and cannot be separated from the
+  # observations, so dropping the data drops the model with it.
+  if (methods::is(object, "merMod")) return(NULL)
   object
 }
 
@@ -186,14 +256,33 @@ gt_components <- function(fit, correlation = FALSE, tolerance = 1e-8) {
 gt_diagnostics <- function(fit) {
   if (!inherits(fit, "gt_fit")) stop("Expected a gt_fit object.", call. = FALSE)
   status <- .gt_fit_status(fit)
+  # Engine, optimizer and approximation are three different things: another
+  # optimizer is not another engine, and neither changes the approximation.
+  adequacy <- as.character(fit$approximation_adequacy)
+  approximation <- if (!is.null(fit$diagnostics$approximation)) fit$diagnostics$approximation else
+    if (!length(adequacy)) NA_character_ else
+    if (adequacy[[1L]] %in% .GT_EXACT_LIKELIHOODS) "None: the likelihood is exact for this design." else
+    "First-order Laplace marginal likelihood."
   structure(list(estimator = fit$estimator, engine = if (!is.null(fit$engine)) fit$engine else fit$backend,
        optimizer_completed = fit$optimizer_completed, numerically_accepted = fit$numerically_accepted,
-       approximation_adequacy = fit$approximation_adequacy,
+       approximation_adequacy = fit$approximation_adequacy, approximation = approximation,
        optimizer = status$optimizer, optimization_trials = status$optimization_trials,
        selected_attempt = status$selected_attempt,
        acceptance_failures = status$acceptance_failures,
        attempt_failures = status$attempt_failures,
        boundary_sources = status$boundary_sources, parameter_bounds = status$parameter_bounds,
+       parameter_map = fit[["diagnostics"]][["parameter_map"]],
+       initialization = fit[["diagnostics"]][["square_root_initialization"]],
+       # The two records a reader most often wants without opening the engine's
+       # private diagnostics: the stationarity check that decided acceptance, and
+       # the independent likelihood evaluation where the engine made one.
+       # Exact indexing: `$` would partial-match independent_likelihood_matches.
+       stationarity = if (!is.null(fit[["diagnostics"]][["outer_stationarity"]]))
+         fit[["diagnostics"]][["outer_stationarity"]] else fit[["diagnostics"]][["covariance_stationarity"]],
+       likelihood_agreement = fit[["diagnostics"]][["independent_likelihood"]],
+       # The discrete outer gradient's route and, for the analytic route, its
+       # ledger; NULL for engines without a discrete outer gradient.
+       gradient = fit[["diagnostics"]][["gradient"]],
        standard_errors_available = isTRUE(fit$uncertainty$available),
        standard_errors_unavailable_reason = fit$uncertainty$reason,
        component_standard_errors = fit$component_standard_errors,
@@ -280,9 +369,9 @@ gt_diagnostics <- function(fit) {
   cat("Likelihood approximation:", show(d$approximation_adequacy), "\n")
   if (isFALSE(d$standard_errors_available) && length(d$standard_errors_unavailable_reason) &&
       !is.na(d$standard_errors_unavailable_reason))
-    cat("Standard errors: unavailable -", d$standard_errors_unavailable_reason, "\n")
+    .gt_cat_wrap("Standard errors: unavailable -", d$standard_errors_unavailable_reason)
   if (length(d$acceptance_failures))
-    cat("Acceptance failures:", paste(d$acceptance_failures, collapse = "; "), "\n")
+    .gt_cat_wrap("Acceptance failures:", paste(d$acceptance_failures, collapse = "; "))
   cat("Boundary or nearly singular sources:", show(d$boundary_sources, "none recorded"), "\n")
   if (length(d$parameter_bounds))
     cat("Artificial parameter bounds:", paste(d$parameter_bounds, collapse = ", "), "\n")
@@ -300,6 +389,7 @@ gt_diagnostics <- function(fit) {
 
 print.gt_fit <- function(x, ...) {
   cat("G-theory fit:", length(x$outcomes), "outcome(s),", x$N, "measurement rows\n")
+  cat("Object of measurement:", x$design$object, "| facets:", paste(x$design$facets, collapse = ", "), "\n")
   cat("Families:", paste(vapply(x$families, `[[`, character(1), "family"), collapse = ", "),
       "| Estimator:", x$estimator, "\n")
   cat("Random sources:", length(.gt_fitted_sources(x$design)),
@@ -326,13 +416,35 @@ summary.gt_fit <- function(object, ...) {
     variances$std_error <- errors$std_error[matched]
     variances$at_boundary <- errors$at_boundary[matched]
   }
+  # The coefficients a summary is asked for. A Gaussian fit's observed-score
+  # Erho2 and Phi at the fitted facet counts are computed where the fit allows
+  # it, and the reason is kept where it does not. Binary and ordinal fits
+  # report latent-response coefficients only on an explicit request, so the
+  # summary says how to ask rather than choosing a scale on the user's behalf.
+  kinds <- vapply(object$families, `[[`, character(1), "family")
+  reliability <- NULL
+  reliability_note <- NULL
+  if (all(kinds == "gaussian")) {
+    reliability <- tryCatch(gt_reliability(object), error = function(error) {
+      reliability_note <<- conditionMessage(error)
+      NULL
+    })
+  } else if (any(kinds == "categorical")) {
+    reliability_note <- paste("Request gt_reliability(fit, scale = \"latent\"); a nominal outcome's",
+      "coefficients are the mean and range of its generalized eigenvalues and need",
+      "covariance = \"exchangeable\" or \"unstructured\".")
+  } else {
+    reliability_note <- "Request gt_reliability(fit, scale = \"latent\") for identified latent-response coefficients."
+  }
   structure(list(outcomes = object$outcomes, families = object$families,
-       N = object$N, random_sources = length(.gt_fitted_sources(object$design)),
+       N = object$N, object = object$design$object, facets = object$design$facets,
+       random_sources = length(.gt_fitted_sources(object$design)),
        instrumentation_facets = length(object$design$facets),
        estimator = object$estimator, minus2loglik = object$minus2loglik,
        covariance_components = components, variances = variances,
        means = object$means, coefficients = object$coefficients,
-       thresholds = object$thresholds, diagnostics = gt_diagnostics(object)),
+       thresholds = object$thresholds, reliability = reliability,
+       reliability_note = reliability_note, diagnostics = gt_diagnostics(object)),
     class = "summary.gt_fit")
 }
 
@@ -342,6 +454,8 @@ print.summary.gt_fit <- function(x, ..., digits = max(3L, getOption("digits") - 
     stop("digits must be one integer from 1 to 22.", call. = FALSE)
   cat("G-theory fit summary:", length(x$outcomes), "outcome(s),", x$N, "measurement rows\n")
   cat("Outcomes:", paste(x$outcomes, collapse = ", "), "\n")
+  if (!is.null(x$object))
+    cat("Object of measurement:", x$object, "| facets:", paste(x$facets, collapse = ", "), "\n")
   cat("Families:", paste(vapply(x$families, `[[`, character(1), "family"), collapse = ", "),
       "| Estimator:", x$estimator, "\n")
   cat("Random sources:", x$random_sources,
@@ -353,6 +467,21 @@ print.summary.gt_fit <- function(x, ..., digits = max(3L, getOption("digits") - 
     print(utils::head(x$variances, 20L), row.names = FALSE, digits = digits)
     if (nrow(x$variances) > 20L)
       cat("Further source variances are available in summary(fit)$variances.\n")
+  }
+  if (!is.null(x$reliability)) {
+    r <- x$reliability
+    cat("\n")
+    .gt_cat_wrap(paste0("Reliability at the fitted facet counts (", r$scale, " scale; ",
+        paste(paste(names(r$design), r$design, sep = "="), collapse = ", "), "):"))
+    columns <- intersect(c("outcome", "Erho2", "Erho2_lower", "Erho2_upper",
+                           "Phi", "Phi_lower", "Phi_upper"), names(r$per_trait))
+    print(.gt_drop_empty_columns(utils::head(r$per_trait[columns], 20L)),
+          row.names = FALSE, digits = digits)
+    .gt_cat_wrap("Erho2: relative comparisons; Phi: absolute decisions.",
+                 "gt_dstudy(fit, grid) projects other allocations.")
+  } else if (!is.null(x$reliability_note)) {
+    cat("\n")
+    .gt_cat_wrap("Reliability:", x$reliability_note)
   }
   if (length(x$coefficients)) {
     # An ordinal outcome's location is fixed at zero for identification. It
@@ -373,7 +502,12 @@ print.summary.gt_fit <- function(x, ..., digits = max(3L, getOption("digits") - 
     print(x$thresholds, digits = digits)
   }
   notes <- unique(c(x$diagnostics$diagnostics$issues, x$diagnostics$notes))
-  if (length(notes)) cat("\nNotes:\n", paste(paste0("- ", notes), collapse = "\n"), "\n", sep = "")
-  cat("\nUse gt_components(fit) for full covariance matrices and gt_diagnostics(fit) for details.\n")
+  if (length(notes)) {
+    cat("\nNotes:\n")
+    for (note in notes) .gt_cat_wrap(paste0("- ", note))
+  }
+  cat("\n")
+  .gt_cat_wrap("Use gt_components(fit) for full covariance matrices and",
+               "gt_diagnostics(fit) for details.")
   invisible(x)
 }

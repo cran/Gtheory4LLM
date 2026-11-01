@@ -4,7 +4,7 @@
 # richer Rd pages or drop the S3 methods registered in NAMESPACE.
 # Discrete G-theory likelihoods shared by package and source-based use.
 #
-# This is a deliberately bounded dense Laplace implementation. Random sources
+# Dense and sparse algebra share one bounded Laplace fitting policy. Random sources
 # are mutually independent, multivariate Gaussian random intercepts. Outcomes
 # are conditionally independent given those sources. Within a multinomial
 # outcome, its category indicators instead have the joint softmax likelihood.
@@ -82,12 +82,39 @@
   state$validity_retained <- 0L
   state$at_budget <- 0L
   state$retained <- list()
+  state$rescued <- 0L
+  state$retained_rescued <- list()
+  state$warm_started <- 0L
+  state$cold_fallbacks <- 0L
   observe <- function(parameters, value, phase, settings = control) {
     state$count <- state$count + 1L
+    # A cold fallback is a warm solve that stopped short and was replaced by the
+    # cold solve from zero modes. It is counted whether or not the evaluation
+    # was finally usable: both solves ran either way.
+    if (is.list(value) && !is.null(value$inner_warm_attempt))
+      state$cold_fallbacks <- state$cold_fallbacks + 1L
     if (.gt_d_evaluation_usable(value)) {
       if (is.numeric(value$inner_iterations) && length(value$inner_iterations) == 1L &&
           value$inner_iterations >= settings$inner_maxit)
         state$at_budget <- state$at_budget + 1L
+      # A warm start within an optimizer attempt is an ordinary valid
+      # evaluation; it is counted so a fit says how many of its solves began
+      # from an earlier mode.
+      if (isTRUE(value$inner_warm_started) && is.null(value$inner_cold_attempt))
+        state$warm_started <- state$warm_started + 1L
+      if (isTRUE(value$inner_warm_started) && !is.null(value$inner_cold_attempt)) {
+        # A sparse evaluation whose cold solve failed and whose retry from the
+        # fit's last valid mode succeeded. It is a valid evaluation, counted and
+        # described separately so that a fit which needed the retry says so.
+        # No specimen is written for it.
+        state$rescued <- state$rescued + 1L
+        if (length(state$retained_rescued) < limit)
+          state$retained_rescued[[length(state$retained_rescued) + 1L]] <-
+            list(evaluation = state$count, phase = phase, parameters = parameters,
+                 inner_iterations = value$inner_iterations,
+                 cold_attempt = value$inner_cold_attempt,
+                 warm_attempt = value$inner_warm_attempt)
+      }
       return(value$nll)
     }
     state$invalid <- state$invalid + 1L
@@ -108,12 +135,18 @@
     valid_at_inner_budget = state$at_budget, inner_budget = control$inner_maxit,
     retained_invalid = state$retained, retention_limit = limit,
     validity_retention_limit = validity_limit,
+    warm_rescued = state$rescued, retained_rescued = state$retained_rescued,
+    warm_started = state$warm_started, cold_fallbacks = state$cold_fallbacks,
     scope = paste("Every evaluation of the coarse or tightened objective made by the optimizer",
                   "and by the one tighter-tolerance re-evaluation of the primary fit;",
                   "final validation, stationarity and specimen evaluations are not counted.",
                   "Retained records carry the failed evaluation's own measurements.",
                   "A solve- or factor-validity event is retained beyond the ordinary limit,",
-                  "within its own."))
+                  "within its own. A sparse evaluation rescued by a retry from the last valid",
+                  "mode is a valid evaluation, counted and retained separately. A sparse",
+                  "evaluation that began from the attempt's centre mode is counted as warm",
+                  "started; one whose warm solve stopped short and was replaced by the cold",
+                  "solve is counted as a cold fallback, whether or not it was finally usable."))
   list(observe = observe, summary = summary)
 }
 
@@ -129,7 +162,8 @@
 .gt_d_failure_record <- function(value, record) {
   fields <- c("reason", "inner_converged", "inner_gradient", "inner_iterations",
               "inner_line_search_failed", "inner_factor_unavailable",
-              .GT_D_SOLVE_DETAIL, "probe_index")
+              .GT_D_SOLVE_DETAIL, "probe_index", "inner_warm_started", "inner_cold_attempt",
+              "inner_warm_attempt")
   if (is.list(value)) for (field in fields) if (!is.null(value[[field]]))
     record[[field]] <- value[[field]]
   if (is.null(record$reason)) record$reason <- NA_character_
@@ -201,8 +235,10 @@
 }
 
 .gt_d_control <- function(control) {
-  defaults <- list(max_random_dimension = 200L, max_observations = 1200L,
+  defaults <- list(engine = "dense", max_random_dimension = 200L, max_observations = 1200L,
                    max_parameters = 80L, max_dense_bytes = 512 * 1024^2,
+                   max_sparse_bytes = 512 * 1024^2,
+                   check_hessian = FALSE, hessian_step = 1e-3, hessian_tolerance = 0.05,
                    maxit = 150L, inner_maxit = 60L,
                    inner_tol = 1e-7, reltol = 1e-7, start_sd = 0.4,
                    trace = 0L, fixed_covariance = NULL,
@@ -211,7 +247,9 @@
                    stability_objective_tol = 1e-6,
                    stability_parameter_tol = 0.02, bound_tol = 1e-4,
                    covariance_parameterization = "auto",
-                   start = NULL, optimizer = "L-BFGS-B")
+                   start = NULL, optimizer = "L-BFGS-B", parameter_bounds = NULL,
+                   optimizer_scaling = "none", gradient = "finite_difference",
+                   boundary_escape = "none")
   if (!is.list(control) || (length(control) &&
       (is.null(names(control)) || anyNA(names(control)) ||
        any(!nzchar(names(control))) || anyDuplicated(names(control)))))
@@ -219,6 +257,11 @@
   unknown <- setdiff(names(control), names(defaults))
   if (length(unknown)) .gt_d_stop("Unknown discrete control: ", paste(unknown, collapse = ", "), ".")
   for (nm in names(control)) defaults[nm] <- control[nm]
+  if (!is.character(defaults$engine) || length(defaults$engine) != 1L ||
+      is.na(defaults$engine) || !defaults$engine %in% c("dense", "sparse"))
+    .gt_d_stop("discrete engine must be 'dense' or 'sparse'.")
+  if (!is.logical(defaults$check_hessian) || length(defaults$check_hessian) != 1L ||
+      is.na(defaults$check_hessian)) .gt_d_stop("check_hessian must be TRUE or FALSE.")
   for (nm in c("max_random_dimension", "max_observations", "max_parameters", "maxit", "inner_maxit")) {
     z <- defaults[[nm]]
     if (!is.numeric(z) || length(z) != 1L || !is.finite(z) || z < 1 || z != floor(z))
@@ -227,7 +270,7 @@
   for (nm in c("inner_tol", "reltol", "start_sd", "stationarity_tol",
                "validation_reltol", "validation_inner_tol",
                "stability_objective_tol", "stability_parameter_tol", "bound_tol",
-               "max_dense_bytes")) {
+               "max_dense_bytes", "max_sparse_bytes", "hessian_step", "hessian_tolerance")) {
     z <- defaults[[nm]]
     if (!is.numeric(z) || length(z) != 1L || !is.finite(z) || z <= 0)
       .gt_d_stop(nm, " must be a positive finite number.")
@@ -242,17 +285,130 @@
   if (!is.character(defaults$covariance_parameterization) ||
       length(defaults$covariance_parameterization) != 1L ||
       is.na(defaults$covariance_parameterization) ||
-      !defaults$covariance_parameterization %in% c("auto", "log_cholesky", "variance"))
-    .gt_d_stop("covariance_parameterization must be 'auto', 'log_cholesky', or 'variance'.")
+      !defaults$covariance_parameterization %in% c("auto", "cholesky", "log_cholesky", "variance"))
+    .gt_d_stop("covariance_parameterization must be 'auto', 'cholesky', 'log_cholesky', or 'variance'.")
   if (!is.character(defaults$optimizer) || length(defaults$optimizer) != 1L ||
       is.na(defaults$optimizer) || !defaults$optimizer %in% c("L-BFGS-B", "nlminb"))
     .gt_d_stop("discrete optimizer must be 'L-BFGS-B' or 'nlminb'.")
+  if (!is.character(defaults$optimizer_scaling) || length(defaults$optimizer_scaling) != 1L ||
+      is.na(defaults$optimizer_scaling) || !defaults$optimizer_scaling %in% c("none", "start"))
+    .gt_d_stop("optimizer_scaling must be 'none' or 'start'.")
+  if (defaults$optimizer_scaling != "none" && defaults$optimizer != "L-BFGS-B")
+    .gt_d_stop("optimizer_scaling = 'start' requires the L-BFGS-B optimizer.")
+  # The analytic gradient replaces only the outer optimizer's finite-difference
+  # gradient inside L-BFGS-B attempts on the sparse engine; see
+  # R/discrete_gradient.R. Acceptance is decided as before.
+  if (!is.character(defaults$gradient) || length(defaults$gradient) != 1L ||
+      is.na(defaults$gradient) || !defaults$gradient %in% c("finite_difference", "analytic"))
+    .gt_d_stop("gradient must be 'finite_difference' or 'analytic'.")
+  if (identical(defaults$gradient, "analytic") &&
+      (!identical(defaults$engine, "sparse") || !identical(defaults$optimizer, "L-BFGS-B")))
+    .gt_d_stop("gradient = 'analytic' requires engine = 'sparse' and the L-BFGS-B optimizer.")
+  # The boundary escape acts after tight attempts that end at a singular
+  # source; see R/discrete_boundary_escape.R. It never runs by default.
+  if (!is.character(defaults$boundary_escape) || length(defaults$boundary_escape) != 1L ||
+      is.na(defaults$boundary_escape) || !defaults$boundary_escape %in% c("none", "projected"))
+    .gt_d_stop("boundary_escape must be 'none' or 'projected'.")
   z <- defaults$start
   if (!is.null(z) && (!is.numeric(z) || !is.null(dim(z)) || !length(z) ||
       any(!is.finite(z)) || is.null(names(z)) || anyNA(names(z)) ||
       any(!nzchar(names(z))) || anyDuplicated(names(z))))
     .gt_d_stop("discrete start must be a finite, uniquely named numeric parameter vector.")
+  defaults$parameter_bounds <- .gt_d_bounds_control(defaults$parameter_bounds)
   defaults
+}
+
+# Artificial optimizer domains can be declared before fitting. The response
+# likelihood and covariance model do not change, and natural zero boundaries
+# cannot be moved. Resolve names only after the observation/covariance model.
+.gt_d_bounds_control <- function(bounds) {
+  if (is.null(bounds)) return(NULL)
+  if (!is.list(bounds) || !length(bounds) || is.null(names(bounds)) ||
+      anyNA(names(bounds)) || anyDuplicated(names(bounds)) ||
+      any(!names(bounds) %in% c("lower", "upper")))
+    .gt_d_stop("parameter_bounds must be NULL or a named list of lower and/or upper overrides.")
+  for (side in names(bounds)) {
+    x <- bounds[[side]]
+    if (!is.numeric(x) || !is.null(dim(x)) || !length(x) ||
+        any(!is.finite(x)) || is.null(names(x)) || anyNA(names(x)) ||
+        any(!nzchar(names(x))) || anyDuplicated(names(x)))
+      .gt_d_stop("Each parameter_bounds side must be a finite, uniquely named numeric vector.")
+  }
+  bounds
+}
+
+.gt_d_parameter_domain <- function(prep, setup, control) {
+  parameter_names <- names(c(prep$start, setup$start))
+  if (anyDuplicated(parameter_names))
+    .gt_d_stop("Outcome/source labels produce ambiguous discrete parameter names; rename the labels before fitting.")
+  lower <- stats::setNames(c(prep$lower, setup$lower), parameter_names)
+  upper <- stats::setNames(c(prep$upper, setup$upper), parameter_names)
+  defaults <- list(lower = lower, upper = upper)
+  requested <- .gt_d_bounds_control(control$parameter_bounds)
+  for (side in names(requested)) {
+    unknown <- setdiff(names(requested[[side]]), parameter_names)
+    if (length(unknown)) .gt_d_stop("Unknown parameter_bounds coordinate(s): ",
+                                  paste(unknown, collapse = ", "), ".")
+    if (side == "lower") lower[names(requested[[side]])] <- requested[[side]] else
+      upper[names(requested[[side]])] <- requested[[side]]
+  }
+  if (any(lower >= upper) || any(!is.finite(upper - lower)))
+    .gt_d_stop("parameter_bounds require finite ordered domains with lower < upper.")
+  fixed <- seq_along(prep$start)
+  covariance <- length(prep$start) + seq_along(setup$start)
+  natural <- rep(FALSE, length(parameter_names))
+  if (setup$parameterization %in% c("variance", "exchangeable"))
+    natural[covariance] <- TRUE
+  if (identical(setup$parameterization, "cholesky"))
+    natural[covariance] <- rep(setup$diagpos, length(setup$sources))
+  if (any(lower[natural] != 0))
+    .gt_d_stop("parameter_bounds must preserve natural variance and Cholesky lower boundaries at zero.")
+  # Every ordered gap must remain positive and distinguishable throughout its
+  # declared domain, including after earlier, potentially much larger gaps.
+  for (b in prep$blocks) if (b$family == "ordinal" && length(b$parameters) > 1L) {
+    p <- b$parameters
+    lo <- lower[p[[1L]]]; hi <- upper[p[[1L]]]
+    for (j in p[-1L]) {
+      small <- exp(lower[[j]]); large <- exp(upper[[j]])
+      if (!is.finite(small) || small <= 0 || !is.finite(large) ||
+          !is.finite(lo + small) || !is.finite(hi + large) ||
+          lo + small <= lo || hi + small <= hi)
+        .gt_d_stop("parameter_bounds must keep ordinal gaps finite, positive and numerically distinguishable.")
+      lo <- lo + small; hi <- hi + large
+    }
+  }
+  if (length(covariance)) {
+    extremes <- pmax(abs(lower[covariance]), abs(upper[covariance]))
+    if (identical(setup$parameterization, "log_cholesky")) {
+      diagonal <- rep(setup$diagpos, length(setup$sources))
+      extremes[diagonal] <- upper[covariance][diagonal]
+      if (any(exp(2 * lower[covariance][diagonal]) == 0))
+        .gt_d_stop("parameter_bounds must keep log-Cholesky diagonals representably positive.")
+    }
+    factors <- .gt_d_covariance_factors(extremes, setup)
+    matrices <- lapply(factors, tcrossprod)
+    if (any(!is.finite(unlist(factors))) || any(!is.finite(unlist(matrices))) ||
+        !is.finite(sum(vapply(matrices, function(S) max(diag(S)), numeric(1)))))
+      .gt_d_stop("parameter_bounds must keep covariance factors and their summed variances finite.")
+  }
+  automatic_start <- c(prep$start, setup$start)
+  start <- automatic_start
+  if (!is.null(control$start)) {
+    unknown <- setdiff(names(control$start), parameter_names)
+    if (length(unknown)) .gt_d_stop("Unknown discrete start parameter(s): ",
+                                  paste(unknown, collapse = ", "), ".")
+    start[names(control$start)] <- control$start
+  }
+  if (any(!is.finite(start)) || any(start < lower | start > upper))
+    .gt_d_stop("Discrete start parameters must lie within their model bounds; check start_sd and explicit start values.")
+  prep$lower <- unname(lower[fixed]); prep$upper <- unname(upper[fixed])
+  setup$lower <- unname(lower[covariance]); setup$upper <- unname(upper[covariance])
+  list(prep = prep, setup = setup, lower = unname(lower), upper = unname(upper),
+       start = start, automatic_start = automatic_start, natural_lower = natural,
+       record = list(requested = requested, default = defaults,
+         effective = list(lower = lower, upper = upper),
+         natural_zero_coordinates = parameter_names[natural],
+         policy = "Predeclared optimizer-coordinate bounds; no automatic expansion. Artificial-bound contact still prevents numerical acceptance."))
 }
 
 # Planning estimate for the dense arrays one marginal likelihood evaluation
@@ -320,8 +476,54 @@
   pmin(pmax(par, lower), upper)
 }
 
+# The finite-difference gradient optim() computes for L-BFGS-B when no
+# gradient is supplied, written out so the fit can name its probes. It follows
+# optim's internal rule exactly: for each coordinate, a central difference with
+# step ndeps, each side clipped to its bound with the step used on that side.
+# Supplying it therefore leaves the evaluation sequence, every value and the
+# optimizer's path unchanged; tests/test_discrete_sparse_warm_policy.R checks
+# that. At a parameter scale other than one (a coarse attempt rerun after a
+# collapsed first step, or optimizer_scaling = "start") optim would difference
+# in the scaled coordinates with ndeps applied there; this rule deliberately
+# keeps its physical steps in the original coordinates, so the two differ by
+# their truncation errors and the scaled attempt follows this rule's path.
+# What it adds is the role: objective() here is told the evaluations are
+# probes, so a warm-started sparse evaluator seeds all of them from the mode at
+# the point whose gradient they form.
+.gt_d_numerical_gradient <- function(objective, ndeps, lower, upper) {
+  force(objective); force(ndeps); force(lower); force(upper)
+  function(p) {
+    df <- numeric(length(p))
+    for (i in seq_along(p)) {
+      eps <- epsused <- ndeps[[i]]
+      x <- p
+      tmp <- p[[i]] + eps
+      if (tmp > upper[[i]]) { tmp <- upper[[i]]; epsused <- tmp - p[[i]] }
+      x[[i]] <- tmp
+      plus <- objective(x)
+      tmp <- p[[i]] - eps
+      if (tmp < lower[[i]]) { tmp <- lower[[i]]; eps <- p[[i]] - tmp }
+      x[[i]] <- tmp
+      minus <- objective(x)
+      df[[i]] <- (plus - minus) / (epsused + eps)
+      if (!is.finite(df[[i]]))
+        stop(sprintf("non-finite finite-difference value [%d]", i), call. = FALSE)
+    }
+    df
+  }
+}
+
+# An optional fixed metric for each complete optimizer attempt. The objective,
+# its original-coordinate finite differences, and final validation are unchanged.
+# This rescales coordinates rather than replacing a failed attempt afterwards.
+.gt_d_optimizer_metric <- function(at, n, optimizer_control, policy) {
+  if (identical(policy, "start"))
+    optimizer_control$parscale <- pmax(1, abs(at)) / sqrt(n)
+  optimizer_control
+}
+
 .gt_d_optimize <- function(at, objective, lower, upper, optimizer_control,
-                            label, optimizer = "L-BFGS-B") {
+                            label, optimizer = "L-BFGS-B", gradient = NULL) {
   # A function is allowed internally for failure-injection tests only. Public
   # controls select a supported engine, which remains fixed across all trials.
   optimizer_name <- if (is.function(optimizer)) "injected_function" else optimizer
@@ -338,8 +540,11 @@
       if (!identical(optimizer_name, "L-BFGS-B")) .gt_d_stop("Unsupported discrete optimizer.")
       optimizer <- stats::optim
     }
-    captured <- .gt_d_capture(optimizer(at, objective, method = "L-BFGS-B",
-      lower = lower, upper = upper, control = native_control))
+    captured <- .gt_d_capture(if (is.null(gradient))
+      optimizer(at, objective, method = "L-BFGS-B",
+                lower = lower, upper = upper, control = native_control) else
+      optimizer(at, objective, gr = gradient, method = "L-BFGS-B",
+                lower = lower, upper = upper, control = native_control))
   }
   raw_result <- captured$value
   fit <- raw_result
@@ -366,6 +571,9 @@
   } else {
     fit$convergence <- as.integer(fit$convergence)
   }
+  # Native optimizers and bound projection may discard vector names. Restore
+  # the prepared coordinate contract without changing any parameter value.
+  names(fit$par) <- names(at)
   fit$result_available <- available
   fit$attempt <- list(label = label, start = at, error = captured$error,
     warnings = captured$warnings, elapsed_seconds = captured$elapsed_seconds,
@@ -384,6 +592,18 @@
   key <- .gt_tuple_key(data, members)
   group <- match(key, unique(key))
   list(index = group, nlevels = max(group))
+}
+
+# A fixed-layout call is the combination of an item batch and a complete
+# facet condition. The batch map was validated against the original data,
+# including recorded call identifiers, before outcome-only preparation.
+.gt_d_call_group <- function(data, design, call) {
+  if (!isTRUE(call$modelled) || length(call$batch) != nrow(data) ||
+      anyNA(call$batch)) .gt_d_stop("A discrete call source needs a validated fixed batch layout.")
+  condition <- if (length(design$facets)) .gt_tuple_key(data, design$facets) else rep("1", nrow(data))
+  key <- paste(call$batch, condition, sep = ":")
+  group <- match(key, unique(key))
+  list(index = group, nlevels = as.integer(max(group)))
 }
 
 .gt_d_prepare <- function(data, outcomes, families) {
@@ -485,15 +705,60 @@
 # so that a request it permits is a request that fitting also permits.
 .gt_d_validate_covariance_request <- function(covariance) {
   if (!is.character(covariance) || length(covariance) != 1L || is.na(covariance) ||
-      !covariance %in% c("diagonal", "unstructured"))
-    .gt_d_stop("Discrete covariance must be a single 'diagonal' or 'unstructured'; ",
+      !covariance %in% c("diagonal", "unstructured", "exchangeable"))
+    .gt_d_stop("Discrete covariance must be a single 'diagonal', 'unstructured' or 'exchangeable'; ",
                "per-source overrides are a Gaussian option.")
   invisible(covariance)
 }
 
-.gt_d_covariance_setup <- function(groups, q, covariance, control, dimensions) {
+# The category-exchangeable structure for nominal outcomes. Each source gives
+# every category of a nominal outcome its own random utility, independently and
+# with one variance; on the K - 1 contrasts against the reference category that
+# is sigma^2 (I + 11'), closed under any change of reference category or
+# relabelling of categories. Binary and ordinal outcomes in the same fit keep
+# one variance on their single latent dimension, and outcomes are independent of
+# one another within a source. One variance parameter per source and outcome,
+# in exact-zero-capable variance coordinates.
+.gt_d_exchangeable_blocks <- function(blocks, q) {
+  if (is.null(blocks) || !is.list(blocks) || !length(blocks))
+    .gt_d_stop("The exchangeable covariance needs the prepared outcome blocks.")
+  if (!any(vapply(blocks, function(b) identical(b$family, "categorical"), logical(1))))
+    .gt_d_stop("covariance = 'exchangeable' is defined for nominal (categorical) outcomes; ",
+               "use 'diagonal' for binary and ordinal outcomes.")
+  dims <- unlist(lapply(blocks, `[[`, "dims"), use.names = FALSE)
+  if (!identical(sort(as.integer(dims)), seq_len(q)))
+    .gt_d_stop("The outcome blocks do not partition the latent dimensions.")
+  lapply(blocks, function(b) {
+    m <- length(b$dims)
+    shape <- if (identical(b$family, "categorical")) diag(m) + matrix(1, m, m) else diag(1, m)
+    list(outcome = b$outcome, family = b$family, dims = as.integer(b$dims),
+         shape = shape, root = t(chol(shape)))
+  })
+}
+
+.gt_d_covariance_setup <- function(groups, q, covariance, control, dimensions, blocks = NULL) {
   .gt_d_validate_covariance_request(covariance)
   fixed <- control$fixed_covariance
+  if (identical(covariance, "exchangeable")) {
+    if (!is.null(fixed))
+      .gt_d_stop("fixed_covariance is not combined with covariance = 'exchangeable'; ",
+                 "supply fixed matrices with covariance = 'unstructured'.")
+    if (!control$covariance_parameterization %in% c("auto", "variance"))
+      .gt_d_stop("The exchangeable covariance uses variance coordinates; ",
+                 "covariance_parameterization must be 'auto' or 'variance'.")
+    structure <- .gt_d_exchangeable_blocks(blocks, q)
+    start <- rep(control$start_sd^2, length(groups) * length(structure))
+    if (any(!is.finite(start)) || (is.null(control$parameter_bounds) && any(start > exp(10))))
+      .gt_d_stop("start_sd exceeds the variance parameterization's upper bound.")
+    names(start) <- unlist(lapply(names(groups), function(s)
+      vapply(structure, function(b) if (identical(b$family, "categorical"))
+        paste0(s, "::exchangeable[", b$outcome, "]") else
+        paste0(s, "::variance[", dimensions[b$dims], "]"), character(1))), use.names = FALSE)
+    return(list(fixed = NULL, start = start, lower = rep(0, length(start)),
+      upper = rep(exp(10), length(start)), blocks = structure,
+      diagpos = rep(TRUE, length(structure)), per = length(structure), q = q,
+      sources = names(groups), parameterization = "exchangeable"))
+  }
   if (!is.null(fixed)) {
     if (!is.list(fixed) || is.null(names(fixed)) || anyDuplicated(names(fixed)) ||
         !setequal(names(fixed), names(groups)))
@@ -525,14 +790,20 @@
   }
   # Resolve coordinates without changing the requested covariance model.
   # Joint unstructured models retain all cross-outcome covariance parameters.
+  # They default to Cholesky coordinates, the entries of the lower-triangular
+  # factor with a nonnegative diagonal, which reach a singular source matrix
+  # exactly: a zero diagonal entry is a natural boundary, as zero is for direct
+  # variances. Log-Cholesky coordinates can only approach that boundary; near
+  # it the remaining directions become ill-conditioned and the optimizer stalls
+  # short of stationarity. They remain available by explicit request.
   parameterization <- control$covariance_parameterization
   if (identical(parameterization, "auto"))
-    parameterization <- if (q == 1L || covariance == "diagonal") "variance" else "log_cholesky"
+    parameterization <- if (q == 1L || covariance == "diagonal") "variance" else "cholesky"
   if (identical(parameterization, "variance")) {
     if (q > 1L && covariance != "diagonal")
-      .gt_d_stop("The variance parameterization requires a univariate or diagonal covariance model; unstructured joint covariance still uses log_cholesky.")
+      .gt_d_stop("The variance parameterization requires a univariate or diagonal covariance model; unstructured joint covariance uses cholesky or log_cholesky coordinates.")
     start <- rep(control$start_sd^2, length(groups) * q)
-    if (any(!is.finite(start)) || any(start > exp(10)))
+    if (any(!is.finite(start)) || (is.null(control$parameter_bounds) && any(start > exp(10))))
       .gt_d_stop("start_sd exceeds the variance parameterization's upper bound.")
     names(start) <- unlist(lapply(names(groups), function(s)
       paste0(s, "::variance[", dimensions, "]")), use.names = FALSE)
@@ -546,21 +817,27 @@
     which(lower.tri(matrix(0, q, q), diag = TRUE), arr.ind = TRUE)
   diagpos <- positions[, 1L] == positions[, 2L]
   per <- nrow(positions)
-  start <- rep(ifelse(diagpos, log(control$start_sd), 0), length(groups))
-  lower <- rep(ifelse(diagpos, -10, -10), length(groups))
-  upper <- rep(ifelse(diagpos, 5, 10), length(groups))
+  # The same factor bounds in both coordinates: a diagonal factor entry at most
+  # exp(5), off-diagonal entries within 10 of zero. Cholesky diagonals start at
+  # start_sd and may reach zero; log-Cholesky diagonals are logs.
+  cholesky <- identical(parameterization, "cholesky")
+  if (cholesky && (!is.finite(control$start_sd) || (is.null(control$parameter_bounds) && control$start_sd > exp(5))))
+    .gt_d_stop("start_sd exceeds the Cholesky parameterization's upper bound.")
+  start <- rep(ifelse(diagpos, if (cholesky) control$start_sd else log(control$start_sd), 0), length(groups))
+  lower <- rep(ifelse(diagpos, if (cholesky) 0 else -10, -10), length(groups))
+  upper <- rep(ifelse(diagpos, if (cholesky) exp(5) else 5, 10), length(groups))
   names(start) <- unlist(lapply(names(groups), function(s)
     paste0(s, "::chol[", dimensions[positions[, 1L]], ",", dimensions[positions[, 2L]], "]")), use.names = FALSE)
   list(fixed = NULL, start = start, lower = lower, upper = upper,
        positions = positions, diagpos = diagpos, per = per, q = q, sources = names(groups),
-       parameterization = "log_cholesky")
+       parameterization = if (cholesky) "cholesky" else "log_cholesky")
 }
 
 .gt_d_covariance_factors <- function(parameters, setup) {
   if (!is.null(setup$fixed)) return(setup$fixed)
   setNames(lapply(seq_along(setup$sources), function(s) {
     x <- parameters[(s - 1L) * setup$per + seq_len(setup$per)]
-    if (identical(setup$parameterization, "variance")) {
+    if (setup$parameterization %in% c("variance", "exchangeable")) {
       if (any(!is.finite(x)))
         .gt_d_stop("Direct variance parameters must be finite.")
       # Zero is this parameterization's natural domain boundary, and a bounded
@@ -572,11 +849,25 @@
       if (any(x < -tolerance))
         .gt_d_stop("Direct variance parameters must be finite and nonnegative.")
       x <- sqrt(pmax(x, 0))
+    } else if (identical(setup$parameterization, "cholesky")) {
+      # A zero diagonal entry is the natural boundary; the same rounding
+      # projection as for direct variances applies to it.
+      if (any(!is.finite(x)))
+        .gt_d_stop("Cholesky parameters must be finite.")
+      tolerance <- 1e-10 * max(1, max(abs(x)))
+      if (any(x[setup$diagpos] < -tolerance))
+        .gt_d_stop("Cholesky diagonal parameters must be finite and nonnegative.")
+      x[setup$diagpos] <- pmax(x[setup$diagpos], 0)
     } else {
       x[setup$diagpos] <- exp(x[setup$diagpos])
     }
     L <- matrix(0, setup$q, setup$q)
-    L[setup$positions] <- x
+    if (identical(setup$parameterization, "exchangeable")) {
+      for (k in seq_along(setup$blocks)) {
+        d <- setup$blocks[[k]]$dims
+        L[d, d] <- x[[k]] * setup$blocks[[k]]$root
+      }
+    } else L[setup$positions] <- x
     L
   }), setup$sources)
 }
@@ -625,7 +916,12 @@
 # Richardson extrapolation and bounded step halving check truncation stability.
 # Refinement changes the numerical resolution, never the acceptance tolerance.
 .gt_d_stationarity <- function(parameters, prep, groups, setup, control, final,
-                              laplace = .gt_d_laplace) {
+                              laplace = .gt_d_laplace, fixed_effects = TRUE, sources = NULL) {
+  # The boundary escape asks only for the covariance scores of named sources:
+  # fixed_effects = FALSE skips the fixed-effect scores and `sources` limits the
+  # covariance loop. Such a partial record is never an acceptance decision. The
+  # fit's own check passes neither argument, and its arithmetic is unchanged.
+  partial <- !isTRUE(fixed_effects) || !is.null(sources)
   # Optimizers may use a finite penalty for a failed conditional mode, but
   # finite differences must never subtract those penalties. Require the
   # detailed validity record at every center and perturbation, stopping at
@@ -692,6 +988,7 @@
   fixed_score <- fixed_disagreement <- fixed_steps <- numeric(length(prep$start))
   fixed_refinements <- integer(length(prep$start))
   for (j in seq_along(prep$start)) {
+    if (!isTRUE(fixed_effects)) break
     h <- 1e-4 * max(1, abs(parameters[[j]]))
     derivative <- function(step) {
       plus <- minus <- parameters
@@ -712,6 +1009,7 @@
   cov_disagreement <- cov_steps <- numeric()
   cov_refinements <- integer()
   if (is.null(setup$fixed)) for (s in seq_along(final$factors)) {
+    if (!is.null(sources) && !names(final$factors)[[s]] %in% sources) next
     S <- tcrossprod(final$factors[[s]])
     scale <- max(1, max(diag(S)))
     h <- 1e-4 * scale
@@ -721,6 +1019,31 @@
       objective(parameters, factors, location = paste0("covariance source ",
         names(final$factors)[[s]], " ", direction,
         " (step ", format(step, scientific = TRUE), ")"))
+    }
+    if (identical(setup$parameterization, "exchangeable")) {
+      # The feasible directions are the blocks' variances: S moves along its
+      # block shape, sigma^2 (I + 11') for a nominal outcome, and only forward
+      # from zero. The score of each variance and its KKT projection follow the
+      # diagonal case with that one direction per block.
+      blocks <- setup$blocks
+      derivative <- function(step) vapply(seq_along(blocks), function(k) {
+        direction <- matrix(0, prep$q, prep$q)
+        d <- blocks[[k]]$dims
+        direction[d, d] <- step * blocks[[k]]$shape
+        (evaluate(direction, paste("exchangeable block", blocks[[k]]$outcome), step) - base) / step
+      }, numeric(1))
+      difference <- refine(derivative, h, scale / normalization, order = 1L)
+      g <- difference$score
+      variance <- vapply(blocks, function(b) S[b$dims[[1L]], b$dims[[1L]]] / b$shape[1L, 1L], numeric(1))
+      normalized_variance <- variance / scale
+      normalized_g <- g * scale / normalization
+      name <- names(final$factors)[[s]]
+      projected[[name]] <- normalized_variance - pmax(0, normalized_variance - normalized_g)
+      cov_gradients[[name]] <- stats::setNames(g, vapply(blocks, `[[`, character(1), "outcome"))
+      cov_disagreement <- c(cov_disagreement, difference$disagreement)
+      cov_steps[[name]] <- difference$step
+      cov_refinements[[name]] <- difference$refinements
+      next
     }
     derivative <- function(step) {
       G <- matrix(0, prep$q, prep$q)
@@ -756,7 +1079,7 @@
   covariance_norm <- max(abs(c(0, unlist(projected))))
   finite_difference_disagreement <- max(c(0, fixed_disagreement, cov_disagreement))
   checked <- all(is.finite(c(base, fixed_norm, covariance_norm, finite_difference_disagreement))) && base < 1e99
-  accepted <- checked && max(fixed_norm, covariance_norm) <= control$stationarity_tol &&
+  accepted <- !partial && checked && max(fixed_norm, covariance_norm) <= control$stationarity_tol &&
     finite_difference_disagreement <= control$stationarity_tol / 2
   list(stationary_within_tolerance = accepted, fixed_effect_score = fixed_score,
        covariance_gradients = cov_gradients, covariance_projected_scores = projected,
@@ -793,21 +1116,31 @@
 # Mixed discrete families are supported; Gaussian-discrete combinations are
 # outside this engine. Missing outcomes and unobserved declared categories are
 # rejected in this first implementation. This engine has no REML estimator.
-# .laplace and .engine are private. No public entry point passes them, and
-# their defaults are the dense reference implementation, so the dense path is
-# byte-for-byte the path that existed before the seam was cut. They exist so a
-# qualified alternative marginal evaluator can be substituted without
+# .laplace and .engine remain private seams for validation. Public callers use
+# control$engine; the default remains the dense reference implementation.
+# Alternative marginal evaluators are substituted without
 # duplicating the outer numerical policy: optimizer, restarts, tight
 # validation, stationarity and acceptance must stay single-sourced, because two
 # copies of an acceptance rule diverge the moment either is touched.
 .gt_fit_discrete <- function(data, outcomes, design, families,
                              covariance = "unstructured", control = list(),
+                             call = NULL,
                              .laplace = .gt_d_laplace,
                              .engine = "dense_marginal_laplace") {
   if (!is.function(.laplace)) .gt_d_stop("The marginal evaluator must be a function.")
   if (!is.character(.engine) || length(.engine) != 1L || is.na(.engine) || !nzchar(.engine))
     .gt_d_stop("The engine label must be a single non-empty string.")
   control <- .gt_d_control(control)
+  if (missing(.laplace)) {
+    .laplace <- if (identical(control$engine, "sparse")) .gt_d_sparse_evaluator() else .gt_d_laplace
+    .engine <- paste0(control$engine, "_marginal_laplace")
+  }
+  sparse <- identical(.engine, "sparse_marginal_laplace")
+  analytic <- identical(control$gradient, "analytic")
+  if (analytic && !sparse)
+    .gt_d_stop("gradient = 'analytic' requires the sparse marginal evaluator.")
+  if (analytic && is.null(tryCatch(.gt_selected_platform(), error = function(e) NULL)))
+    .gt_d_stop("gradient = 'analytic' needs the compiled selected-inverse routines, which are not available in this session.")
   if (!is.data.frame(data) || nrow(data) > control$max_observations)
     .gt_d_stop("Discrete prototype exceeds max_observations (", control$max_observations,
                "); use a smaller validation design or explicitly revise the resource guard.")
@@ -818,6 +1151,12 @@
   if (any(!unique(unlist(terms, use.names = FALSE)) %in% names(data)))
     .gt_d_stop("Design grouping columns are missing from data.")
   groups <- lapply(terms, function(members) .gt_d_group(data, members))
+  if (isTRUE(call$modelled)) {
+    if (.GT_CALL_TERM %in% names(groups))
+      .gt_d_stop("A source named ", .GT_CALL_TERM,
+        " cannot be combined with a modelled batch; rename that variable.")
+    groups[[.GT_CALL_TERM]] <- .gt_d_call_group(data, design, call)
+  }
   group_sizes <- vapply(groups, `[[`, integer(1), "nlevels")
   if (any(group_sizes < 2L)) .gt_d_stop("Every random source must contain at least two observed groups.")
   # An unrestricted observation-specific source confounds the identified
@@ -828,12 +1167,12 @@
   if (random_dimension > control$max_random_dimension)
     .gt_d_stop("Discrete prototype requires ", random_dimension,
                " random-effect dimensions, exceeding max_random_dimension (",
-               control$max_random_dimension, "). This dense engine is for small validation designs.")
+               control$max_random_dimension, "). Raise this guard only for a qualified design.")
   # Refuse before allocating rather than after the allocation fails. The other
   # limits bound counts; this one bounds the dense algebra those counts imply,
   # and it is what protects a caller who raises them.
   dense <- .gt_d_dense_bytes(nrow(data), prep$q, random_dimension)
-  if (dense$total > control$max_dense_bytes)
+  if (!sparse && dense$total > control$max_dense_bytes)
     .gt_d_stop("This discrete model needs an estimated ",
       .gt_d_format_bytes(dense$total), " of dense working memory, above the configured ",
       "max_dense_bytes (", .gt_d_format_bytes(control$max_dense_bytes), "). ",
@@ -845,7 +1184,38 @@
       "Laplace approximation accurate. Fit a scientifically justified smaller ",
       "design, reduce the number of jointly modelled outcomes, or use an ",
       "implementation with a sparse random-effects backend.")
-  setup <- .gt_d_covariance_setup(groups, prep$q, covariance, control, prep$dimensions)
+  sparse_memory <- if (sparse)
+    .gt_d_sparse_resources(groups, nrow(data), prep$q, random_dimension,
+                           control$max_sparse_bytes) else NULL
+  if (sparse && sparse_memory$total > control$max_sparse_bytes)
+    .gt_d_stop("This discrete model exceeds max_sparse_bytes (",
+      .gt_d_format_bytes(control$max_sparse_bytes), "); its sparse working-memory ",
+      if (identical(sparse_memory$method, "pattern_exceeds_budget"))
+        "lower bound from the conditional Hessian's structural nonzeros alone is " else
+        "estimate from one factorization of the structural pattern is ",
+      .gt_d_format_bytes(sparse_memory$total), ". Raising a resource guard ",
+      "does not establish numerical acceptance or Laplace approximation accuracy.")
+  setup <- .gt_d_covariance_setup(groups, prep$q, covariance, control, prep$dimensions, prep$blocks)
+  # A direct or exchangeable variance is a square of the factor entry the
+  # gradient is computed in; at an exact zero, a natural bound the optimizer
+  # reaches whenever a variance's optimum is zero, its derivative needs second
+  # derivatives in the factor and the fixed-point gradient refuses it. Natural
+  # Cholesky entries are differentiable at zero and log-Cholesky diagonals never
+  # reach it, so the route is offered on those coordinates and on fixed
+  # covariances, and refused here rather than at the first boundary gradient.
+  escape <- identical(control$boundary_escape, "projected")
+  if (escape && !.gt_d_escape_coordinates_supported(setup$parameterization))
+    .gt_d_stop("boundary_escape = 'projected' acts on natural Cholesky source covariance coordinates, ",
+      "where a singular source has an exact zero factor column; this model resolves to ",
+      setup$parameterization, " coordinates. Set covariance_parameterization = 'cholesky' for an ",
+      "unstructured or diagonal covariance.")
+  if (analytic && setup$parameterization %in% c("variance", "exchangeable"))
+    .gt_d_stop("gradient = 'analytic' supports natural Cholesky and log-Cholesky source covariance ",
+      "coordinates and fixed covariances. This model resolves to ", setup$parameterization,
+      " coordinates, whose derivative at an exact zero variance is not available analytically; ",
+      if (identical(setup$parameterization, "variance"))
+        "set covariance_parameterization = 'cholesky' or use the finite-difference gradient." else
+        "use the finite-difference gradient for an exchangeable covariance.")
   kernel_rank <- .gt_d_kernel_rank(groups)
   # A combination of individually repeated-group kernels can still equal I.
   # For probit responses, that permits rescaling the total latent covariance
@@ -862,28 +1232,60 @@
     .gt_d_stop("Random-source kernels are linearly dependent in the observed data; separate source covariances are not identified.")
   if (is.null(setup$fixed) && source_residual_rank$rank < source_residual_rank$n_kernels)
     .gt_d_stop("Random-source kernels span an observation-specific component. The discrete prototype does not estimate this structure alongside its fixed observation-scale model; revise the source specification.")
-  start <- c(prep$start, setup$start)
-  lower <- c(prep$lower, setup$lower)
-  upper <- c(prep$upper, setup$upper)
-  if (anyDuplicated(names(start)))
-    .gt_d_stop("Outcome/source labels produce ambiguous discrete parameter names; rename the labels before fitting.")
-  automatic_start <- start
-  if (!is.null(control$start)) {
-    unknown <- setdiff(names(control$start), names(start))
-    if (length(unknown)) .gt_d_stop("Unknown discrete start parameter(s): ",
-                                   paste(unknown, collapse = ", "), ".")
-    start[names(control$start)] <- control$start
-  }
-  if (any(start < lower | start > upper))
-    .gt_d_stop("Discrete start parameters must lie within their model bounds; check start_sd and explicit start values.")
+  domain <- .gt_d_parameter_domain(prep, setup, control)
+  prep <- domain$prep; setup <- domain$setup
+  start <- domain$start; automatic_start <- domain$automatic_start
+  lower <- domain$lower; upper <- domain$upper
   if (length(start) > control$max_parameters)
     .gt_d_stop("Discrete prototype exceeds max_parameters (", control$max_parameters, ").")
+  # The analytic route's structural envelope is built once per fit, and the
+  # design is checked against the compiled caps before any attempt runs.
+  gradient_route <- NULL
+  if (analytic) {
+    envelope_started <- proc.time()[["elapsed"]]
+    gradient_context <- .gt_d_sparse_context(groups, prep$n, prep$q)
+    gradient_envelope <- .gt_d_sparse_envelope(gradient_context)
+    envelope_seconds <- unname(proc.time()[["elapsed"]] - envelope_started)
+    feasibility <- .gt_d_gradient_feasibility(length(groups), prep$n, prep$q, random_dimension,
+                                              gradient_envelope$factor_entries)
+    if (!isTRUE(feasibility$passed))
+      .gt_d_stop("gradient = 'analytic' cannot run on this design: ", feasibility$detail)
+    gradient_route <- .gt_d_gradient_route(prep, groups, setup, gradient_context, gradient_envelope,
+                                           names(start), envelope_seconds = envelope_seconds)
+  }
+  retain <- if (analytic) gradient_route$retain else function(parameters, value, phase) value
   # Every objective evaluation is performed in detailed form and reduced to its
   # scalar by the log, so an evaluation that fails is described by its own
   # record; see .gt_d_evaluation_log(). The arithmetic is unchanged.
   evaluations <- .gt_d_evaluation_log(control, prep)
+  # L-BFGS-B attempts name each evaluation's role (see .gt_d_sparse_evaluator):
+  # the optimizer's function evaluations are "warm" and the probes of the
+  # explicit gradient below are "warm_probe". The gradient is optim's own
+  # finite-difference rule written out (.gt_d_numerical_gradient), so the
+  # optimizer's path is unchanged. Other optimizers form their finite
+  # differences internally, where no role can be named; their evaluations,
+  # and every evaluation outside an optimizer attempt, carry no role and solve
+  # cold from zero modes. The dense evaluator ignores roles.
+  explicit_roles <- identical(control$optimizer, "L-BFGS-B")
+  role_control <- function(base, role) {
+    if (explicit_roles) base$inner_start <- role
+    base
+  }
+  warm_control <- role_control(control, "warm")
+  probe_control <- role_control(control, "warm_probe")
+  reset_evaluator <- attr(.laplace, "reset")
+  begin_attempt <- function() {
+    if (is.function(reset_evaluator)) reset_evaluator()
+    if (analytic) gradient_route$clear()
+  }
   objective <- function(par)
-    evaluations$observe(par, .laplace(par, prep, groups, setup, control, details = TRUE), "coarse")
+    evaluations$observe(par, retain(par, .laplace(par, prep, groups, setup, warm_control, details = TRUE),
+                                    "coarse"), "coarse")
+  probe_objective <- function(par)
+    evaluations$observe(par, .laplace(par, prep, groups, setup, probe_control, details = TRUE), "coarse")
+  coarse_gradient <- if (analytic) gradient_route$callback("coarse", objective, warm_control) else
+    if (explicit_roles)
+    .gt_d_numerical_gradient(probe_objective, rep(1e-3, length(start)), lower, upper)
   # The start is evaluated once and its record read directly. There is no
   # replay: see .gt_d_start_failure_detail. The refusal stands on the evidence
   # of the evaluation that refused.
@@ -896,8 +1298,55 @@
   }
   optimizer_control <- list(maxit = control$maxit,
     factr = control$reltol / .Machine$double.eps, trace = control$trace)
-  primary_fit <- .gt_d_optimize(start, objective, lower, upper,
-                                optimizer_control, "primary", optimizer = control$optimizer)
+  # L-BFGS-B begins from an identity Hessian, and every discrete coordinate has
+  # two finite bounds, so its first trial point is the start minus the raw
+  # gradient. The objective sums over rows and so does its gradient: on the
+  # 21,600-row drug-review panel an ordinal fit's first trial point put the item
+  # variance near 4,000, every conditional solve there failed, and the line
+  # search ended the attempt at its start after three evaluations. A coarse
+  # attempt that ends where it began after an invalid evaluation has collapsed
+  # this way. It is run again from the same start at a uniform parameter scale
+  # of 1/sqrt(rows), which makes the first step the per-row gradient; later
+  # steps take their scale from the curvature the optimizer observes, and the
+  # objective is not rescaled, so the relative-reduction rule is unchanged. An
+  # attempt that moved is never rerun, so no path that did not collapse
+  # changes. Scaling every attempt instead changes every path, and on a frozen
+  # smoke case it left a tight attempt starting within 1e-8 of the optimum with
+  # no representable decrease, so its line search ended abnormally. The
+  # collapsed run is kept in the attempt's record.
+  coarse_attempt <- function(at, label) {
+    invalid_before <- evaluations$summary()$invalid
+    begin_attempt()
+    attempt_control <- .gt_d_optimizer_metric(at, prep$n, optimizer_control,
+                                             control$optimizer_scaling)
+    result <- .gt_d_optimize(at, objective, lower, upper, attempt_control, label,
+                             optimizer = control$optimizer, gradient = coarse_gradient)
+    invalid <- evaluations$summary()$invalid - invalid_before
+    moved <- max(c(0, abs(result$par - at) / pmax(1, abs(at))))
+    # An exception or unusable optimizer result is a failed attempt, not a
+    # finite first step that collapsed. Keep that original failure so the
+    # downstream acceptance rule cannot mistake a successful rerun for clean
+    # completion of every required attempt.
+    if (!identical(control$optimizer_scaling, "none") ||
+        !explicit_roles || !isTRUE(result$result_available) ||
+        !is.null(result$attempt$error) || invalid == 0L || moved > 1e-8) return(result)
+    collapsed <- result$attempt
+    scaled_control <- optimizer_control
+    scaled_control$parscale <- rep(1 / sqrt(prep$n), length(at))
+    begin_attempt()
+    result <- .gt_d_optimize(at, objective, lower, upper, scaled_control, label,
+                             optimizer = control$optimizer, gradient = coarse_gradient)
+    result$attempt$first_step_rescue <- list(
+      invalid_evaluations = invalid, parameter_scale = 1 / sqrt(prep$n),
+      collapsed_objective = collapsed$objective,
+      collapsed_optimizer_code = collapsed$optimizer_code,
+      collapsed_optimizer_message = collapsed$optimizer_message,
+      collapsed_counts = collapsed$raw_result$counts,
+      collapsed_elapsed_seconds = collapsed$elapsed_seconds,
+      collapsed_attempt = collapsed)
+    result
+  }
+  primary_fit <- coarse_attempt(start, "primary")
   attempts <- list(primary_fit$attempt)
   coarse_candidates <- list(primary_fit)
   # Optimizer completion alone is insufficient. Refine with a tighter inner
@@ -909,13 +1358,68 @@
   tight_objective <- function(par)
     evaluations$observe(par, .laplace(par, prep, groups, setup, validation_control, details = TRUE),
                         "tight", settings = validation_control)
+  tight_warm_control <- role_control(validation_control, "warm")
+  tight_probe_control <- role_control(validation_control, "warm_probe")
+  tight_attempt_objective <- function(par)
+    evaluations$observe(par, retain(par, .laplace(par, prep, groups, setup, tight_warm_control,
+                                                  details = TRUE), "tight"),
+                        "tight", settings = validation_control)
+  tight_probe_objective <- function(par)
+    evaluations$observe(par, .laplace(par, prep, groups, setup, tight_probe_control, details = TRUE),
+                        "tight", settings = validation_control)
+  tight_steps <- rep(1e-4, length(start))
+  tight_gradient <- if (analytic) gradient_route$callback("tight", tight_attempt_objective,
+                                                          tight_warm_control) else
+    if (explicit_roles)
+    .gt_d_numerical_gradient(tight_probe_objective, tight_steps, lower, upper)
   optimize_tight <- function(at, label) {
-    result <- .gt_d_optimize(at, tight_objective, lower, upper,
+    begin_attempt()
+    attempt_control <- .gt_d_optimizer_metric(at, prep$n,
       list(maxit = control$maxit,
         factr = validation_control$reltol / .Machine$double.eps,
-        pgtol = 1e-7, ndeps = rep(1e-4, length(start)), trace = control$trace), label,
-      optimizer = control$optimizer)
+        pgtol = 1e-7, ndeps = tight_steps, trace = control$trace), control$optimizer_scaling)
+    result <- .gt_d_optimize(at, tight_attempt_objective, lower, upper,
+      attempt_control, label,
+      optimizer = control$optimizer, gradient = tight_gradient)
     attempts[[length(attempts) + 1L]] <<- result$attempt
+    if (escape) result <- escape_tight(result, label)
+    result
+  }
+  # The boundary escape (R/discrete_boundary_escape.R): after a completed tight
+  # attempt, step each singular source whose covariance-direction score points
+  # inward and rerun the tight attempt from there, at most three times. Each
+  # rerun is an attempt of its own, kept in the record. A rerun that raises an
+  # error, returns no usable result or does not lower the tight objective ends
+  # the escape and the earlier result stands; a rerun that lowers it but stops
+  # at the iteration limit becomes the candidate and ends the escape, and
+  # acceptance refuses it as incomplete. Acceptance is decided on the final
+  # candidates as before.
+  escape_records <- list()
+  escape_tight <- function(result, label) {
+    rounds <- list()
+    for (round in seq_len(3L)) {
+      if (!isTRUE(result$result_available) || !is.null(result$attempt$error) ||
+          !identical(result$convergence, 0L)) break
+      step <- .gt_d_boundary_escape_step(result$par, prep, groups, setup, validation_control, .laplace,
+                                         lower, upper)
+      rounds[[length(rounds) + 1L]] <- step$record
+      if (!isTRUE(step$moved)) break
+      begin_attempt()
+      attempt_control <- .gt_d_optimizer_metric(step$parameters, prep$n,
+        list(maxit = control$maxit,
+          factr = validation_control$reltol / .Machine$double.eps,
+          pgtol = 1e-7, ndeps = tight_steps, trace = control$trace), control$optimizer_scaling)
+      moved <- .gt_d_optimize(step$parameters, tight_attempt_objective, lower, upper,
+        attempt_control, paste0(label, "_escape_", round),
+        optimizer = control$optimizer, gradient = tight_gradient)
+      moved$attempt$boundary_escape <- step$record
+      attempts[[length(attempts) + 1L]] <<- moved$attempt
+      if (!isTRUE(moved$result_available) || !is.null(moved$attempt$error) ||
+          !(moved$value < result$value)) break
+      result <- moved
+    }
+    escape_records[[label]] <<- list(rounds = rounds, final_label = result$attempt$label,
+                                     final_objective = result$value)
     result
   }
   fit <- optimize_tight(primary_fit$par, "primary_tight")
@@ -930,14 +1434,21 @@
       alternative[cov_index] <- setup$start
       diagonal <- rep(setup$diagpos, length(groups))
       multiplier <- if (attempt %% 2L) 1.8 * tier else .55 / tier
-      if (identical(setup$parameterization, "variance")) {
+      if (setup$parameterization %in% c("variance", "exchangeable")) {
         alternative[cov_index] <- alternative[cov_index] * multiplier^2
+      } else if (identical(setup$parameterization, "cholesky")) {
+        alternative[cov_index[diagonal]] <- alternative[cov_index[diagonal]] * multiplier
+        alternative[cov_index[!diagonal]] <- .1 * tier * (-1)^attempt
       } else {
         alternative[cov_index[diagonal]] <- alternative[cov_index[diagonal]] + log(multiplier)
         alternative[cov_index[!diagonal]] <- .1 * tier * (-1)^attempt
       }
     }
-    alternative <- pmin(upper - 1e-6, pmax(lower + 1e-6, alternative))
+    # A fixed padding can leave a narrow user-declared domain. Keep the
+    # established padding for ordinary domains and scale it only when needed.
+    padding <- pmin(1e-6, (upper - lower) / 4)
+    alternative <- pmin(upper - padding, pmax(lower + padding, alternative))
+    names(alternative) <- names(start)
     # Clipping extreme user starts can collapse otherwise distinct trials.
     # Keep a distinct first fixed-effect coordinate without using the RNG.
     duplicate_start <- function(x) any(vapply(coarse_candidates, function(candidate)
@@ -949,13 +1460,13 @@
         if (!duplicate_start(alternative)) break
       }
     }
-    alternative_primary <- .gt_d_optimize(alternative, objective, lower, upper,
-      optimizer_control, paste0("alternative_", attempt), optimizer = control$optimizer)
+    alternative_primary <- coarse_attempt(alternative, paste0("alternative_", attempt))
     attempts[[length(attempts) + 1L]] <- alternative_primary$attempt
     coarse_candidates[[length(coarse_candidates) + 1L]] <- alternative_primary
     alternatives[[attempt]] <- optimize_tight(alternative_primary$par,
       paste0("alternative_", attempt, "_tight"))
   }
+  if (analytic) gradient_route$clear()
   # Return the best tight fit; retain all objective values and distances so a
   # better restart cannot erase evidence of unstable solutions.
   candidates <- c(list(fit), alternatives)
@@ -1039,6 +1550,26 @@
     error = captured_stationarity$error, tolerance = control$stationarity_tol,
     failure = stationarity_failure)
   stationarity$warnings <- captured_stationarity$warnings
+  # The gradient record. For the analytic route it also carries, as a
+  # diagnostic only, the analytic gradient at the selected point beside the
+  # stationarity check's finite-difference fixed-effect score, on the check's
+  # scale. Acceptance never reads it.
+  gradient_record <- list(route = control$gradient)
+  if (analytic) {
+    gradient_record <- gradient_route$summary()
+    gradient_record$selected_point <- tryCatch({
+      answer <- gradient_route$at(fit$par, final, validation_control)
+      if (!isTRUE(answer$valid)) list(available = FALSE, reason = answer$reason) else {
+        analytic_fixed <- answer$gradient[names(prep$start)]
+        score <- stationarity$fixed_effect_score
+        list(available = TRUE, gradient = answer$gradient,
+             finite_difference_fixed_effect_score = score,
+             max_scaled_fixed_difference = if (is.numeric(score) && identical(names(score), names(analytic_fixed)))
+               max(c(0, abs(analytic_fixed - score))) / sqrt(prep$n) else NA_real_,
+             scaling = "Fixed-effect differences divided by sqrt(number of rows), as the stationarity check scales its scores.")
+      }
+    }, error = function(e) list(available = FALSE, reason = conditionMessage(e)))
+  }
   primary_tight <- .gt_d_capture(tight_objective(primary_fit$par))
   computation_failed <- any(vapply(attempts, function(x) !is.null(x$error), logical(1))) ||
     any(vapply(final_checks, function(x) !isTRUE(x$valid), logical(1))) ||
@@ -1112,9 +1643,7 @@
                                stringsAsFactors = FALSE)
   }
   names(probabilities) <- outcomes
-  natural_lower <- rep(FALSE, length(start))
-  if (identical(setup$parameterization, "variance"))
-    natural_lower[length(prep$start) + seq_along(setup$start)] <- TRUE
+  natural_lower <- domain$natural_lower
   at_bound <- names(start)[(!natural_lower & fit$par - lower < control$bound_tol) |
                             (upper - fit$par < control$bound_tol)]
   zero_variances <- names(start)[natural_lower & fit$par == 0]
@@ -1145,7 +1674,9 @@
                        optimizer = control$optimizer,
                        optimizer_fixed_across_attempts = TRUE,
                        optimization_trials = length(attempts),
-                       optimization_trial_budget = 2L * (1L + control$alternative_starts),
+                       # Each start has a coarse and a tight attempt; with the
+                       # boundary escape each tight attempt may add three reruns.
+                       optimization_trial_budget = (1L + control$alternative_starts) * (2L + if (escape) 3L else 0L),
                        starting_parameters = start, automatic_starting_parameters = automatic_start,
                        supplied_start_parameters = control$start,
                        tight_final_mode = tight_final_mode,
@@ -1157,9 +1688,13 @@
                        # so a fit produced through the private seam by another
                        # backend never describes itself as the dense engine.
                        marginal_backend = .engine,
+                       resource_estimate = if (sparse) sparse_memory else dense,
                        # Original-operation evidence for the evaluations the
                        # optimizer could not use; see .gt_d_evaluation_log().
                        evaluations = evaluations$summary(),
+                       gradient = gradient_record,
+                       boundary_escape = if (escape) list(route = "projected", attempts = escape_records) else
+                         list(route = "none"),
                        covariance_parameterization = setup$parameterization,
                        covariance_parameterization_requested = control$covariance_parameterization,
                        zero_variance_parameters = zero_variances,
@@ -1167,8 +1702,11 @@
                        optimizer_code = fit$convergence,
                        optimizer_message = fit$message, inner_converged = final$inner_converged,
                        inner_gradient = final$inner_gradient, inner_iterations = final$inner_iterations,
+                       inner_roundoff_steps = final$inner_roundoff_steps,
+                       inner_warm_started = isTRUE(final$inner_warm_started),
                        random_dimension = random_dimension, parameter_count = length(start),
                        boundary_sources = boundary_sources, parameter_bounds = at_bound,
+                       parameter_domain = domain$record,
                        source_kernel_rank = kernel_rank,
                        source_residual_kernel_rank = source_residual_rank,
                        source_covariances_estimated = is.null(setup$fixed),
@@ -1177,13 +1715,51 @@
                          "Covariance-estimation rank guards bypassed because all source covariance matrices were supplied as fixed.",
                        approximation = "First-order Laplace marginal ML; accuracy is not established for sparse groups or large annotation panels.",
                        conditional_independence = TRUE,
-                       uncertainty = "Parameter standard errors and confidence intervals are not implemented in this prototype.")
+                       uncertainty = "Observed-information uncertainty is conditional on numerical acceptance, stable curvature and any boundary source held fixed.")
   # The same validated-design step the Gaussian path uses: it records the
   # scope and removes the constructor's specification-only note, which would
   # otherwise survive into gt_diagnostics() after the data checks had run.
   design <- .gt_design_validated(design, if (is.null(setup$fixed))
     "Observed grouping columns, repeated groups, and linear independence of source kernels plus observation identity; this is not proof of discrete-model identification." else
     "Observed grouping columns and repeated groups checked; all source covariances fixed, so covariance-estimation rank guards were not enforced.")
+  if (!is.null(call)) design$batch_model <- call[setdiff(names(call), c("batch", "slot"))]
+  if (isTRUE(call$modelled)) {
+    item_levels <- unique(data[[design$object]])
+    first_item_rows <- match(item_levels, data[[design$object]])
+    design$batch_model$item_levels <- item_levels
+    design$batch_model$item_batches <- unname(call$batch[first_item_rows])
+  }
+  # On the analytic route the information differences the analytic gradient,
+  # each at a cold conditional mode under the validation settings.
+  information_gradient <- if (analytic) function(at) {
+    record <- .laplace(at, prep, groups, setup, validation_control, details = TRUE)
+    if (!.gt_d_evaluation_usable(record) || !isTRUE(record$inner_converged))
+      stop("A conditional mode failed during information evaluation.", call. = FALSE)
+    answer <- gradient_route$at(at, record, validation_control)
+    if (!isTRUE(answer$valid))
+      stop("An information gradient was refused (", answer$reason, ").", call. = FALSE)
+    answer$gradient
+  }
+  information <- if (isTRUE(control$check_hessian))
+    .gt_d_information(fit$par, prep, groups, setup, validation_control, laplace = .laplace,
+      lower = lower, upper = upper, numerically_accepted = converged,
+      boundary_components = boundary_sources, gradient = information_gradient) else
+    list(available = FALSE,
+         reason = "Observed-information calculation was not requested; coefficients are point estimates only.",
+         method = NA_character_, boundary_components = boundary_sources)
+  diagnostics$uncertainty <- if (isTRUE(information$available)) information$method else information$reason
+  component_errors <- NULL
+  if (isTRUE(information$available)) {
+    diagonal <- information$entries$row == information$entries$column
+    entries <- information$entries[diagonal, , drop = FALSE]
+    component_errors <- data.frame(component = entries$component, trait = entries$row,
+      std_error = sqrt(pmax(0, diag(information$entry_covariance)[diagonal])),
+      at_boundary = entries$component %in% boundary_sources, stringsAsFactors = FALSE)
+    # A source held fixed at its boundary has no Wald standard error; its zero
+    # entry covariance is the conditioning, not an estimate known exactly.
+    if (isTRUE(information$restricted_to_interior))
+      component_errors$std_error[component_errors$component %in% information$fixed_components] <- NA_real_
+  }
   list(engine = .gt_d_engine_label(.engine), estimator = "ML_Laplace", method = "ML_Laplace",
        means = means, coefficients = means, thresholds = thresholds,
        covariance_components = components, latent_residual_variances = residual,
@@ -1193,10 +1769,7 @@
        optimizer_completed = optimizer_completed, numerically_accepted = converged,
        approximation_adequacy = approximation_adequacy, diagnostics = diagnostics,
        conditional_eta = final$eta, conditional_probabilities = probabilities,
-       uncertainty = list(available = FALSE,
-         reason = paste("The dense first-order Laplace engine computes no observed information,",
-           "so its coefficients are point estimates only."),
-         method = NA_character_, boundary_components = boundary_sources),
+       uncertainty = information, component_standard_errors = component_errors,
        parameters = fit$par, starting_parameters = start, optimizer = fit, covariance = covariance,
        families = families, outcomes = outcomes, design = design, residual_structure = "fixed_by_link",
        control = control)

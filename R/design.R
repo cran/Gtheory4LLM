@@ -6,6 +6,16 @@
 
 .gt_design_abort <- function(...) stop(..., call. = FALSE)
 
+# Print one sentence wrapped to the console width, as R's own printing does,
+# so that a long reason or note is readable in a narrow console and in a
+# typeset listing alike. Continuation lines are indented by exdent.
+.gt_cat_wrap <- function(..., exdent = 2L, sep = " ") {
+  width <- getOption("width", 80L)
+  if (!is.numeric(width) || length(width) != 1L || is.na(width)) width <- 80L
+  lines <- strwrap(paste(..., sep = sep), width = max(40L, as.integer(width) - 1L), exdent = exdent)
+  cat(paste0(lines, "\n"), sep = "")
+}
+
 # Integer codes avoid collisions between user labels containing separators.
 # Drop column names before do.call() so names such as sep, collapse, or
 # recycle0 remain data columns rather than matching paste() control arguments.
@@ -18,8 +28,8 @@
 # declaration depends on the data and the outcome family, so the note states
 # the rule and each fit states what it did.
 .GT_BATCH_NOTE <- paste("A batch declaration is audited by gt_preflight().",
-  "A Gaussian fit of equal fixed batches estimates one shared call effect;",
-  "any other fit treats items in one call as independent and says so.")
+  "Gaussian and discrete fits of supported equal fixed batches estimate a shared call effect;",
+  "unsupported layouts remain declared but unmodelled, with the reason recorded.")
 
 # The source a modelled batch adds to a fit: the items of one batch annotated
 # under one condition share it.
@@ -171,16 +181,130 @@
     if (length(op) != 1L) .gt_design_abort("Unsupported call in random formula.")
     if (op == "(" && length(node) == 2L) return(walk(node[[2L]]))
     if (op == "+" && length(node) == 2L) return(walk(node[[2L]]))
-    if (!op %in% c("+", ":", "*") || length(node) != 3L)
-      .gt_design_abort("Only names, '+', ':', '*', parentheses, and 0/1 are allowed in random; use nested for nesting.")
+    if (!op %in% c("+", ":", "*", "/") || length(node) != 3L)
+      .gt_design_abort("Only names, '+', ':', '*', '/', parentheses, and 0/1 are allowed in random.")
     left <- walk(node[[2L]])
     right <- walk(node[[3L]])
     if (op == "+") return(compact(c(left, right)))
+    if (op == "/") {
+      # a/b is a + a:b, and (a + b)/c is a + b + a:b:c: every variable on the
+      # left is nested jointly in the right, as R's own formula algebra reads it.
+      within <- unique(unlist(left, use.names = FALSE))
+      if (!length(within)) .gt_design_abort("The left side of '/' must name at least one variable.")
+      return(compact(c(left, product(list(within), right))))
+    }
     interaction <- product(left, right)
     if (op == ":") return(interaction)
     compact(c(left, right, interaction))
   }
   walk(random[[2L]])
+}
+
+# Read a two-sided model formula as outcomes plus a random-source design
+#
+# The left-hand side names the outcomes: one column, or cbind() of several for
+# a joint fit. The right-hand side is the random-source grammar of gt_design().
+# The object of measurement is the variable named by `measured`; without one
+# it is the first variable on the right-hand side, and the design records which
+# rule applied so every print can say so. (The argument is not called `object`
+# because that is the first formal of update() and the other stats generics.) The other variables are the
+# instrumentation facets, in order of appearance. Nothing in the formula is
+# evaluated. Replicates, batches and the automatic nesting selectors have no
+# formula syntax; declare those with gt_design().
+.gt_formula_specification <- function(formula, measured = NULL) {
+  if (!inherits(formula, "formula") || length(formula) != 3L)
+    .gt_design_abort("A model formula needs outcomes on the left and random sources on the right, for example score ~ item * rater.")
+  lhs <- formula[[2L]]
+  all_symbols <- function(nodes) length(nodes) > 0L && all(vapply(nodes, is.symbol, logical(1)))
+  outcomes <- if (is.symbol(lhs)) as.character(lhs) else
+    if (is.call(lhs) && identical(lhs[[1L]], as.name("cbind")) && all_symbols(as.list(lhs)[-1L]))
+      vapply(as.list(lhs)[-1L], as.character, character(1)) else
+    .gt_design_abort("The left-hand side must name one outcome column or cbind() several.")
+  rhs <- formula[-2L]
+  variables <- unique(unlist(.gt_design_formula_terms(rhs, 4096L), use.names = FALSE))
+  if (length(variables) < 2L)
+    .gt_design_abort("The right-hand side must name the object of measurement and at least one instrumentation facet.")
+  if (is.null(measured)) {
+    object <- variables[1L]
+    rule <- "first right-hand variable"
+  } else {
+    if (!is.character(measured) || length(measured) != 1L || is.na(measured) || !measured %in% variables)
+      .gt_design_abort("measured must name one variable of the formula's right-hand side: ",
+                       paste(variables, collapse = ", "), ".")
+    object <- measured
+    rule <- "declared"
+  }
+  design <- gt_design(object, variables[variables != object], random = rhs)
+  design$formula <- paste(deparse(formula, width.cutoff = 500L), collapse = " ")
+  design$object_rule <- rule
+  list(outcomes = outcomes, design = design)
+}
+
+# Accept (data, outcomes, design), a model formula in place of the outcomes
+# with the data frame before or after it, or a named formula argument. With a
+# formula there is no design argument to give, so a family in that position is
+# read as the family, the order glm() users expect. Fitting and preflight share
+# this so that both read one request identically. The returned flags let the
+# caller record a call in which every argument sits under its own name.
+.gt_formula_arguments <- function(data, outcomes, design, family, family_given,
+                                  formula = NULL, measured = NULL) {
+  swapped <- inherits(data, "formula")
+  if (swapped) {
+    if (!is.data.frame(outcomes))
+      stop("With a formula first, the data frame comes second, as in gt_fit(score ~ item + rater, data).", call. = FALSE)
+    given <- data
+    data <- outcomes
+    outcomes <- given
+  }
+  if (!is.null(formula)) {
+    if (!inherits(formula, "formula"))
+      stop("formula must be a two-sided model formula such as score ~ item * rater.", call. = FALSE)
+    if (!is.null(outcomes))
+      stop("Supply the model once: as formula, or as outcomes with a design.", call. = FALSE)
+    outcomes <- formula
+  }
+  family_from_design <- FALSE
+  formula_route <- inherits(outcomes, "formula")
+  if (formula_route) {
+    is_family <- function(x) inherits(x, "gt_family") ||
+      (is.list(x) && length(x) > 0L && all(vapply(x, inherits, logical(1), "gt_family")))
+    if (is_family(design)) {
+      if (family_given)
+        stop("The family was supplied twice: once after the formula and once as family.", call. = FALSE)
+      family <- design
+      design <- NULL
+      family_from_design <- TRUE
+    }
+    if (!is.null(design))
+      stop("Supply either a model formula or a gt_design() declaration, not both.", call. = FALSE)
+    specification <- .gt_formula_specification(outcomes, measured)
+    outcomes <- specification$outcomes
+    design <- specification$design
+  } else if (!is.null(measured)) {
+    stop("measured applies with a model formula; a gt_design() declaration already names its object of measurement.", call. = FALSE)
+  }
+  if (!inherits(design, "gt_design"))
+    stop("Use gt_design() to declare the design, or give a model formula such as score ~ item * rater.", call. = FALSE)
+  list(data = data, outcomes = outcomes, design = design, family = family, swapped = swapped,
+       formula_route = formula_route, family_from_design = family_from_design)
+}
+
+# Record a call with every argument under its own name: the data as data
+# whichever position it was given in, a formula as formula, and a family that
+# followed the formula as family. update() then edits the call it reads.
+.gt_recorded_call <- function(call, arguments) {
+  given <- as.list(call)
+  if (arguments$swapped) {
+    call[["data"]] <- given[["outcomes"]]
+    call[["outcomes"]] <- given[["data"]]
+  }
+  # Renaming keeps each argument where it was written, so the recorded call
+  # still reads like the user's.
+  if (arguments$formula_route && is.null(call[["formula"]]))
+    names(call)[match("outcomes", names(call))] <- "formula"
+  if (arguments$family_from_design)
+    names(call)[match("design", names(call))] <- "family"
+  call
 }
 
 # Construct a flexible G-theory random-source specification
@@ -208,7 +332,8 @@
 #   groups also interact with the object. Does not imply ancestor object terms.
 # random: Optional explicit one-sided formula or character vector of
 #   grouping terms. Cannot be combined with explicit automatic selector options.
-#   Formula grammar is restricted to names, +, :, *, parentheses, and 0/1.
+#   Formula grammar is restricted to names, +, :, *, /, parentheses, and
+#   0/1; a/b expands to a + a:b.
 # full_cell: Retain the object-by-all-facets source when the requested
 #   expansion contains it. FALSE removes exactly that one term and changes
 #   nothing else, which is how a binary/ordinal study with one observation per
@@ -344,6 +469,28 @@ gt_design <- function(object, facets, crossed = facets, nested = NULL,
   # Added only when declared, so a design without one is the object it always was.
   if (!is.null(batch)) design$batch <- batch
   design
+}
+
+# Print a declaration as the sources it requests, before or after fitting
+print.gt_design <- function(x, ...) {
+  cat("G-theory design: object", x$object, "| facets:", paste(x$facets, collapse = ", "), "\n")
+  .gt_cat_wrap("Random sources:", paste(x$terms_requested, collapse = " + "))
+  if (length(x$aliased_terms))
+    cat("Combined with the residual for this fit:", paste(x$aliased_terms, collapse = ", "), "\n")
+  if (length(x$nested))
+    cat("Nested:", paste(vapply(names(x$nested), function(child)
+      paste(child, "in", paste(x$nested[[child]], collapse = ":")), character(1)), collapse = "; "), "\n")
+  cat("Construction:", x$construction, "| replicates per cell:", x$replicates, "\n")
+  if (!isTRUE(x$full_cell)) cat("The object-by-all-facets source was removed (full_cell = FALSE).\n")
+  if (!is.null(x$formula))
+    cat("Formula:", x$formula, "| object of measurement:", x$object,
+        if (identical(x$object_rule, "declared")) "(declared)" else "(first right-hand variable)", "\n")
+  if (!is.null(x$batch))
+    cat("Batches:", x$batch$size, "items per call",
+        if (is.null(x$batch$by)) "" else paste("| dependence may differ by", x$batch$by), "\n")
+  cat(if (isTRUE(x$validated_data)) "Data checked against this declaration." else
+    "Specification only: the data are checked when fitting.", "\n")
+  invisible(x)
 }
 
 # Resolve statistical aliases only after the observation family and actual

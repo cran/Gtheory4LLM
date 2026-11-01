@@ -10,11 +10,8 @@ llm_data <- expand.grid(item = factor(seq_len(24)),
   prompt = factor(paste0("prompt_", seq_len(3))),
   run = factor(seq_len(2)))
 
-llm_design <- gt_design("item", c("evaluator", "prompt", "run"),
-  crossed = c("evaluator", "prompt"),
-  nested = list(run = c("evaluator", "prompt")),
-  item_interactions = "additive", instrument_interactions = "additive")
-llm_design$terms_requested
+llm_formula <- quality ~ item * (evaluator + prompt) + evaluator:prompt:run
+llm_formula
 
 ## ----simulate-------------------------------------------------------------------------------------
 source_sd <- c(item = 1.2, evaluator = 0.4, prompt = 0.3,
@@ -30,7 +27,7 @@ for (source in names(source_sd)) {
 llm_data$quality <- llm_data$quality + rnorm(nrow(llm_data), sd = 0.6)
 
 ## ----preflight------------------------------------------------------------------------------------
-preflight <- gt_preflight(llm_data, "quality", llm_design)
+preflight <- gt_preflight(llm_formula, llm_data, measured = "item")
 print(preflight)
 preflight$sources
 stopifnot(preflight$fitting_feasible)
@@ -38,11 +35,11 @@ stopifnot(preflight$fitting_feasible)
 ## ----panel-audit, fig.width=7, fig.height=4-------------------------------------------------------
 preflight$panel_audit$summary
 plot(preflight, type = "cells")
-incomplete <- gt_preflight(llm_data[-1, ], "quality", llm_design)
+incomplete <- gt_preflight(llm_formula, llm_data[-1, ], measured = "item")
 incomplete$panel_audit$missing_cells
 
 ## ----fit------------------------------------------------------------------------------------------
-fit <- gt_fit(llm_data, "quality", llm_design,
+fit <- gt_fit(llm_formula, llm_data, measured = "item",
   control = gt_control(gaussian = list(optimizer = "CSOLNP",
     extra_tries = 2L, retry_seed = 415L, threads = 1L)))
 print(summary(fit))
@@ -58,12 +55,13 @@ summary(fit)$variances
 ## ----reliability----------------------------------------------------------------------------------
 reliability <- gt_reliability(fit)
 reliability
+reliability_table <- as.data.frame(reliability)
+subset(reliability_table, kind == "outcome")
 reliability$interpretation
 
 ## ----reliability-figure, fig.width=8, fig.height=4.5----------------------------------------------
 plot(reliability, target = 0.80,
   main = "Reliability of the declared mean quality score")
-reliability_table <- as.data.frame(reliability)
 
 ## ----dstudy---------------------------------------------------------------------------------------
 grid <- expand.grid(evaluator = c(2L, 4L, 6L),

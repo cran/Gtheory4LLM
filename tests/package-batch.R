@@ -1,8 +1,13 @@
 # Installed checks for batch declarations: what may be declared, how inferred
-# and recorded calls are audited against the data, that a Gaussian fit of equal
-# fixed batches estimates one shared call effect, that any other declaration
+# and recorded calls are audited against the data, that supported fits of equal
+# fixed batches estimate one shared call effect, that unsupported layouts
 # changes no estimate, and that every output says which of the two happened.
 library(Gtheory4LLM)
+# CRAN's check farm allows a package ten minutes of checking, so the long
+# comparisons below run only when NOT_CRAN=true, which the repository's
+# validation gates set (tests/README.md). Every skipped comparison says so.
+full <- identical(Sys.getenv("NOT_CRAN"), "true")
+skip <- function(what) cat("SKIP:", what, "(runs with NOT_CRAN=true)\n")
 expect <- function(condition, label) if (!isTRUE(condition)) stop("FAILED: ", label)
 expect_error <- function(expr, pattern, label) {
   error <- tryCatch({ force(expr); NULL }, error = identity)
@@ -49,8 +54,8 @@ declared <- gt_design("item", c("evaluator", "prompt"), batch = gt_batch(20, by 
 expect(identical(declared$batch$size, 20L) && identical(declared$terms, bare$terms) &&
          identical(declared$term_members, bare$term_members),
        "a declaration is carried by the design and changes no source term")
-expect(any(grepl("A Gaussian fit of equal fixed batches estimates one shared call effect", declared$notes, fixed = TRUE)) &&
-         any(grepl("any other fit treats items in one call as independent", declared$notes, fixed = TRUE)),
+expect(any(grepl("Gaussian and discrete fits of supported equal fixed batches", declared$notes, fixed = TRUE)) &&
+         any(grepl("unsupported layouts remain declared but unmodelled", declared$notes, fixed = TRUE)),
        "a declaring design states when a fit uses the declaration")
 expect_error(gt_design("item", "evaluator", batch = list(size = 20)), "created by gt_batch()",
              "only a gt_batch object is accepted")
@@ -283,7 +288,7 @@ expect(identical(fit_batch$covariance_components, fit_plain$covariance_component
          identical(fit_batch$minus2loglik, fit_plain$minus2loglik) &&
          identical(gt_reliability(fit_batch)$per_trait, gt_reliability(fit_plain)$per_trait),
        "a batch that cannot be modelled changes no component, likelihood or coefficient")
-expect(any(grepl("any other fit treats items in one call as independent", gt_diagnostics(fit_batch)$notes, fixed = TRUE)) &&
+expect(any(grepl("unsupported layouts remain declared but unmodelled", gt_diagnostics(fit_batch)$notes, fixed = TRUE)) &&
          !any(grepl("batch", gt_diagnostics(fit_plain)$notes, fixed = TRUE)),
        "a fit from a declaring design carries the note; one without does not")
 expect(identical(fit_batch$design$batch$sequential, 2L) && identical(fit_batch$design$batch$neighbor, 3L),
@@ -489,75 +494,78 @@ expect(identical(sort(collision$sources$source), c("Call", "item")) && !collisio
        "preflight blocks a declared source named Call beside a modelled batch, and only then")
 expect_error(gt_fit(named_call, "score", call_named_design, control = control),
              "cannot be combined with a modelled batch", "a declared source named Call is refused beside a modelled batch")
-# Whether the batches were modelled belongs to a fit, not to the design it
-# returns. A fitted design reused for another outcome family starts afresh.
-set.seed(99)
-reuse <- cm
-reuse$flag <- as.integer(reuse$score > stats::median(reuse$score))
-reuse$grade <- ordered(cut(reuse$score, stats::quantile(reuse$score, c(0, .35, .7, 1)), include.lowest = TRUE,
-                           labels = c("low", "mid", "high")))
-small <- reuse[reuse$run == 1L & item_index <= 12L, ]
-small_design <- gt_design("item", "rater", random = ~ item + rater, batch = gt_batch(6))
-gaussian_first <- gt_fit(small, "score", small_design, control = control)
-expect(identical(gt_diagnostics(gaussian_first)$batch$status, "modelled"), "the Gaussian fit models the batches")
-for (case in list(list("flag", gt_family("binary")), list("grade", gt_family("ordinal")))) {
-  reused <- suppressWarnings(gt_fit(small, case[[1L]], gaussian_first$design, family = case[[2L]]))
-  fresh <- suppressWarnings(gt_fit(small, case[[1L]], small_design, family = case[[2L]]))
-  expect(identical(gt_diagnostics(reused)$batch, gt_diagnostics(fresh)$batch) &&
-           identical(gt_diagnostics(reused)$batch$status, "declared_not_modelled") &&
-           identical(names(reused$covariance_components), names(fresh$covariance_components)) &&
-           !"Call" %in% names(reused$covariance_components) &&
-           identical(gt_report(reused)$random_sources, c("item", "rater")) &&
-           identical(reused$covariance_components, fresh$covariance_components),
-         paste("a", case[[1L]], "fit that reuses a Gaussian fit's design is not labelled as modelling the batches"))
-  back <- gt_fit(small, "score", reused$design, control = control)
-  expect(identical(gt_diagnostics(back)$batch$status, "modelled") &&
-           identical(back$covariance_components, gaussian_first$covariance_components),
-         paste("a Gaussian fit that reuses a", case[[1L]], "fit's design models the batches again"))
-}
-unequal_again <- gt_fit(cm[item_index <= 20, ], "score", with_calls$design, control = control)
-expect(identical(gt_diagnostics(unequal_again)$batch$status, "declared_not_modelled") &&
-         identical(gt_diagnostics(unequal_again)$batch$reason, "not every batch holds the declared 6 items") &&
-         !"Call" %in% names(unequal_again$covariance_components),
-       "a modelled design reused on data its batches do not fit is not modelled, with the reason")
-# Starting values, retention and a boundary are handled for the call source as for any other.
-started <- gt_fit(cm, "score", call_design(batch = gt_batch(6)),
-  control = gt_control(gaussian = list(retry_seed = 42, threads = 1L,
-    start = lapply(with_calls$covariance_components, function(M) M * 1.2))))
-expect(max(abs(estimate(started) - fitted)) < 1e-4, "starting values may name the call source")
-lean <- gt_fit(cm, "score", call_design(batch = gt_batch(6)),
-  control = gt_control(gaussian = list(retry_seed = 42, threads = 1L), retain = list(data = FALSE, model = FALSE)))
-expect(identical(gt_diagnostics(lean)$batch$status, "modelled") && "Call" %in% summary(lean)$variances$source &&
-         identical(gt_report(lean)$random_sources, c("item", "rater", "item:rater", "Call")),
-       "a fit that retains neither data nor model still describes its call source")
-# Declarations the exact engine cannot model are kept, with the reason.
-regrouped_calls <- cm
-regrouped_calls$call <- ifelse(cm$rater == 1L, paste("a", cm$run, (item_index - 1L) %/% 6L),
-                               paste(cm$rater, cm$run, item_index %% 4L))
-moved <- gt_fit(regrouped_calls, "score", call_design(batch = gt_batch(6, id = "call")), control = control)
-expect(identical(gt_diagnostics(moved)$batch$status, "declared_not_modelled") &&
-         identical(gt_diagnostics(moved)$batch$reason, "the recorded batches differ between conditions") &&
-         identical(moved$covariance_components, independent$covariance_components),
-       "batches that differ between conditions are not modelled, and the fit is the independent one")
-one_batch <- gt_fit(cm[item_index <= 6, ], "score", call_design(batch = gt_batch(6)), control = control)
-expect(identical(gt_diagnostics(one_batch)$batch$reason, "there are fewer than two batches"),
-       "a single batch cannot separate a call effect and is not modelled")
-# Several continuous outcomes: the call source carries a covariance between them.
-two <- cm; two$second <- cm$score / 2 + rnorm(48, sd = .6)[call_index] + rnorm(nrow(cm), sd = .7)
-joint_calls <- gt_fit(two, c("score", "second"), call_design(batch = gt_batch(6)),
-  covariance = c(item = "unstructured", Call = "unstructured"), residual = "diagonal", control = control)
-expect(identical(dim(joint_calls$covariance_components$Call), c(2L, 2L)) &&
-         all(diag(joint_calls$covariance_components$Call) > 0) &&
-         abs(joint_calls$covariance_components$Call[1, 2]) > 0 &&
-         joint_calls$covariance_components[["item:rater"]][1, 2] == 0,
-       "with several outcomes the call source has its own covariance structure, chosen like any other source")
+if (full) {
+  # Whether the batches were modelled belongs to a fit, not to the design it
+  # returns. A fitted design reused for another outcome family starts afresh.
+  set.seed(99)
+  reuse <- cm
+  reuse$flag <- as.integer(reuse$score > stats::median(reuse$score))
+  reuse$grade <- ordered(cut(reuse$score, stats::quantile(reuse$score, c(0, .35, .7, 1)), include.lowest = TRUE,
+                             labels = c("low", "mid", "high")))
+  small <- reuse[reuse$run == 1L & item_index <= 12L, ]
+  small_design <- gt_design("item", "rater", random = ~ item + rater, batch = gt_batch(6))
+  gaussian_first <- gt_fit(small, "score", small_design, control = control)
+  expect(identical(gt_diagnostics(gaussian_first)$batch$status, "modelled"), "the Gaussian fit models the batches")
+  for (case in list(list("flag", gt_family("binary")), list("grade", gt_family("ordinal")))) {
+    reused <- suppressWarnings(gt_fit(small, case[[1L]], gaussian_first$design, family = case[[2L]]))
+    fresh <- suppressWarnings(gt_fit(small, case[[1L]], small_design, family = case[[2L]]))
+    expect(identical(gt_diagnostics(reused)$batch, gt_diagnostics(fresh)$batch) &&
+             identical(gt_diagnostics(reused)$batch$status, "modelled") &&
+             identical(names(reused$covariance_components), names(fresh$covariance_components)) &&
+             "Call" %in% names(reused$covariance_components) &&
+             identical(gt_report(reused)$random_sources, c("item", "rater", "Call")) &&
+             identical(reused$covariance_components, fresh$covariance_components),
+           paste("a", case[[1L]], "fit that reuses a Gaussian fit's design models the same calls as a fresh design"))
+    back <- gt_fit(small, "score", reused$design, control = control)
+    expect(identical(gt_diagnostics(back)$batch$status, "modelled") &&
+             identical(back$covariance_components, gaussian_first$covariance_components),
+           paste("a Gaussian fit that reuses a", case[[1L]], "fit's design models the batches again"))
+  }
+  unequal_again <- gt_fit(cm[item_index <= 20, ], "score", with_calls$design, control = control)
+  expect(identical(gt_diagnostics(unequal_again)$batch$status, "declared_not_modelled") &&
+           identical(gt_diagnostics(unequal_again)$batch$reason, "not every batch holds the declared 6 items") &&
+           !"Call" %in% names(unequal_again$covariance_components),
+         "a modelled design reused on data its batches do not fit is not modelled, with the reason")
+} else skip("the design reuse across outcome families")
+if (full) {
+  # Starting values, retention and a boundary are handled for the call source as for any other.
+  started <- gt_fit(cm, "score", call_design(batch = gt_batch(6)),
+    control = gt_control(gaussian = list(retry_seed = 42, threads = 1L,
+      start = lapply(with_calls$covariance_components, function(M) M * 1.2))))
+  expect(max(abs(estimate(started) - fitted)) < 1e-4, "starting values may name the call source")
+  lean <- gt_fit(cm, "score", call_design(batch = gt_batch(6)),
+    control = gt_control(gaussian = list(retry_seed = 42, threads = 1L), retain = list(data = FALSE, model = FALSE)))
+  expect(identical(gt_diagnostics(lean)$batch$status, "modelled") && "Call" %in% summary(lean)$variances$source &&
+           identical(gt_report(lean)$random_sources, c("item", "rater", "item:rater", "Call")),
+         "a fit that retains neither data nor model still describes its call source")
+  # Declarations the exact engine cannot model are kept, with the reason.
+  regrouped_calls <- cm
+  regrouped_calls$call <- ifelse(cm$rater == 1L, paste("a", cm$run, (item_index - 1L) %/% 6L),
+                                 paste(cm$rater, cm$run, item_index %% 4L))
+  moved <- gt_fit(regrouped_calls, "score", call_design(batch = gt_batch(6, id = "call")), control = control)
+  expect(identical(gt_diagnostics(moved)$batch$status, "declared_not_modelled") &&
+           identical(gt_diagnostics(moved)$batch$reason, "the recorded batches differ between conditions") &&
+           identical(moved$covariance_components, independent$covariance_components),
+         "batches that differ between conditions are not modelled, and the fit is the independent one")
+  one_batch <- gt_fit(cm[item_index <= 6, ], "score", call_design(batch = gt_batch(6)), control = control)
+  expect(identical(gt_diagnostics(one_batch)$batch$reason, "there are fewer than two batches"),
+         "a single batch cannot separate a call effect and is not modelled")
+  # Several continuous outcomes: the call source carries a covariance between them.
+  two <- cm; two$second <- cm$score / 2 + rnorm(48, sd = .6)[call_index] + rnorm(nrow(cm), sd = .7)
+  joint_calls <- gt_fit(two, c("score", "second"), call_design(batch = gt_batch(6)),
+    covariance = c(item = "unstructured", Call = "unstructured"), residual = "diagonal", control = control)
+  expect(identical(dim(joint_calls$covariance_components$Call), c(2L, 2L)) &&
+           all(diag(joint_calls$covariance_components$Call) > 0) &&
+           abs(joint_calls$covariance_components$Call[1, 2]) > 0 &&
+           joint_calls$covariance_components[["item:rater"]][1, 2] == 0,
+         "with several outcomes the call source has its own covariance structure, chosen like any other source")
+} else skip("starting values, retention, unmodellable declarations and the joint call covariance")
 
 # --- every outcome type, one outcome or several ---------------------------------
 # The declaration and its audit belong to the design, not to an outcome family:
 # binary, ordinal and unordered outcomes, alone or jointly, get the same audit
-# as a continuous one. Only what a fit would do with it differs: the call
-# effect is estimated for continuous outcomes, and a declaration changes no
-# discrete estimate.
+# as a continuous one. Eligible fixed layouts now append a Call covariance
+# source for each family; unsupported layouts still keep their explicit status.
 set.seed(808)
 k <- expand.grid(item = 1:20, rater = 1:4)
 signal <- rnorm(20)[k$item]
@@ -581,9 +589,11 @@ for (label in names(cases)) {
   audited <- gt_preflight(k, outcomes, with_batch, family)$batch_audit
   expect(identical(described(audited), described(reference)) && identical(audited$batches, 2L) && audited$calls == 8,
          paste("the audit is the same for", label, "outcomes as for a continuous one"))
-  expect(!audited$model$modelled &&
-           identical(audited$model$reason, "the call effect is estimated for Gaussian outcomes only"),
-         paste("preflight says a", label, "fit will not model the batches, and why"))
+  q <- if (label %in% c("categorical", "joint")) 2L else 1L
+  expect(audited$model$modelled && is.na(audited$model$reason) &&
+           identical(audited$model$source, "Call") &&
+           audited$model$covariance_parameters == q * (q + 1) / 2,
+         paste("preflight includes the fixed-layout call covariance for", label))
 }
 two_scores <- k; two_scores$second <- signal + rnorm(nrow(k))
 joint_audit <- gt_preflight(two_scores, c("score", "second"), gt_design("item", "rater", batch = calls),
@@ -591,19 +601,19 @@ joint_audit <- gt_preflight(two_scores, c("score", "second"), gt_design("item", 
 expect(identical(described(joint_audit), described(reference)) && isTRUE(joint_audit$model$modelled) &&
          joint_audit$model$covariance_parameters == 2,
        "the audit is the same for several continuous outcomes, whose call source has a variance for each")
-for (label in c("binary", "ordinal", "joint")) {
+if (!full) skip("the ordinal and joint fits with a declared batch")
+for (label in if (full) c("binary", "ordinal", "joint") else "binary") {
   outcomes <- cases[[label]][[1L]]; family <- cases[[label]][[2L]]
   plain_fit <- suppressWarnings(gt_fit(k, outcomes, without_batch, family))
   batch_fit <- suppressWarnings(gt_fit(k, outcomes, with_batch, family))
-  expect(identical(batch_fit$covariance_components, plain_fit$covariance_components) &&
-           identical(batch_fit$minus2loglik, plain_fit$minus2loglik) &&
-           identical(batch_fit$numerically_accepted, plain_fit$numerically_accepted),
-         paste("declaring a batch changes no", label, "estimate or acceptance decision"))
-  expect(any(grepl("any other fit treats items in one call as independent", gt_diagnostics(batch_fit)$notes, fixed = TRUE)) &&
-           identical(gt_diagnostics(batch_fit)$batch$status, "declared_not_modelled") &&
-           identical(gt_diagnostics(batch_fit)$batch$reason, "the call effect is estimated for Gaussian outcomes only") &&
+  expect(setequal(names(batch_fit$covariance_components), c(names(plain_fit$covariance_components), "Call")) &&
+           identical(dim(batch_fit$covariance_components$Call), rep(length(outcomes), 2L)) &&
+           is.finite(batch_fit$minus2loglik) &&
+           isTRUE(batch_fit$design$batch_model$modelled),
+         paste("declaring a batch adds a retained shared-call covariance for", label))
+  expect(identical(gt_diagnostics(batch_fit)$batch$status, "modelled") &&
            identical(gt_diagnostics(plain_fit)$batch$status, "not_declared") &&
-           any(grepl("but not modelled", capture.output(print(batch_fit)), fixed = TRUE)),
-         paste("a", label, "fit from a declaring design carries the note and the status"))
+           !any(grepl("but not modelled", capture.output(print(batch_fit)), fixed = TRUE)),
+         paste("a", label, "fit from an eligible declaring design reports its modelled call source"))
 }
-cat("PASS: batch declarations are validated, carried, audited, modelled where the exact engine can, and reported by every output.\n")
+cat("PASS: batch declarations are validated, carried, audited, modelled for supported fixed layouts, and reported by every output.\n")

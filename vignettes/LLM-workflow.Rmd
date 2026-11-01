@@ -50,11 +50,8 @@ llm_data <- expand.grid(item = factor(seq_len(24)),
   prompt = factor(paste0("prompt_", seq_len(3))),
   run = factor(seq_len(2)))
 
-llm_design <- gt_design("item", c("evaluator", "prompt", "run"),
-  crossed = c("evaluator", "prompt"),
-  nested = list(run = c("evaluator", "prompt")),
-  item_interactions = "additive", instrument_interactions = "additive")
-llm_design$terms_requested
+llm_formula <- quality ~ item * (evaluator + prompt) + evaluator:prompt:run
+llm_formula
 ```
 
 This declares six random sources: item, evaluator, prompt, item-by-evaluator,
@@ -64,6 +61,12 @@ evaluator-by-prompt effects are not silently added. Omitting them is an
 assumption of this known simulation; a real study needs its own justification.
 The exact Gaussian engine currently requires a complete coded Cartesian panel
 with one row per full cell.
+
+The formula names the outcome on the left and random sources on the right.
+We also supply `measured = "item"` so the object of measurement does not depend
+on term order. Use `gt_design()` when a facet appears in no random-source term,
+or when declaring within-cell replication or batches; those declarations have
+no formula syntax. The study-planning vignette illustrates these cases.
 
 ```{r simulate}
 source_sd <- c(item = 1.2, evaluator = 0.4, prompt = 0.3,
@@ -86,7 +89,7 @@ configured size limits, and the supported reliability scale, without building a
 model matrix or running an optimizer.
 
 ```{r preflight}
-preflight <- gt_preflight(llm_data, "quality", llm_design)
+preflight <- gt_preflight(llm_formula, llm_data, measured = "item")
 print(preflight)
 preflight$sources
 stopifnot(preflight$fitting_feasible)
@@ -104,7 +107,7 @@ coded levels; it cannot discover a level that never appeared in the data.
 ```{r panel-audit, fig.width=7, fig.height=4}
 preflight$panel_audit$summary
 plot(preflight, type = "cells")
-incomplete <- gt_preflight(llm_data[-1, ], "quality", llm_design)
+incomplete <- gt_preflight(llm_formula, llm_data[-1, ], measured = "item")
 incomplete$panel_audit$missing_cells
 ```
 
@@ -114,7 +117,7 @@ codes or missing measurements before deciding how the study should be analysed.
 ## 3. Fit and inspect acceptance
 
 ```{r fit}
-fit <- gt_fit(llm_data, "quality", llm_design,
+fit <- gt_fit(llm_formula, llm_data, measured = "item",
   control = gt_control(gaussian = list(optimizer = "CSOLNP",
     extra_tries = 2L, retry_seed = 415L, threads = 1L)))
 print(summary(fit))
@@ -137,6 +140,15 @@ variance, obtained from the numerically differentiated restricted-likelihood
 Hessian. A component resting on a variance boundary is flagged, because Wald
 theory does not apply there.
 
+The simulation seed and Gaussian retry seed serve different purposes. Keep
+both, together with the data order, exact package archive, controls, R and
+dependency versions, numerical libraries and thread count when saving a result.
+First replay the request in the same environment. Cross-platform replication
+uses predeclared tolerances on unrounded estimates and also compares numerical
+acceptance and interval availability; a fixed seed does not promise identical
+floating-point optimization. A changed decision or a failed tolerance check
+must remain visible rather than being removed by rounding or a relaxed bound.
+
 ```{r variances}
 summary(fit)$variances
 ```
@@ -146,6 +158,8 @@ summary(fit)$variances
 ```{r reliability}
 reliability <- gt_reliability(fit)
 reliability
+reliability_table <- as.data.frame(reliability)
+subset(reliability_table, kind == "outcome")
 reliability$interpretation
 ```
 
@@ -166,7 +180,6 @@ a guarantee about a future sample of evaluators or prompts.
 ```{r reliability-figure, fig.width=8, fig.height=4.5}
 plot(reliability, target = 0.80,
   main = "Reliability of the declared mean quality score")
-reliability_table <- as.data.frame(reliability)
 ```
 
 The dashed reference is an illustrative target. Missing intervals are shown as
@@ -297,16 +310,63 @@ is a separate decision about generalization.
 |---|---|
 | Gaussian | Observed continuous-score averages. |
 | Binary or ordinal | Explicit `scale = "latent"` after an accepted fit. This describes latent-response averages, not majority votes, label proportions, or observed ordinal-score averages. |
-| Unordered categorical | No implemented default scalar G/Phi. A scientific score or category-probability estimand is needed. |
+| Unordered categorical | Explicit `scale = "latent"` with `covariance = "exchangeable"` or `"unstructured"`: the mean of the generalized eigenvalues over the category contrasts, with their range, invariant to the reference category. Category-vector and plurality-decision targets come from `gt_categorical_target()`. |
 
 Declare category order and references explicitly. Do not recode binary, ordinal,
 or nominal labels as the continuous quality score used above. Discrete fitting
-uses a bounded dense Laplace engine with Gaussian latent random effects;
-`gt_preflight()` reports its current limits, and changing the link does not
-remove the random-effects distribution assumption. That engine reports point
-estimates only: it computes no standard errors. Analytic reliability and D
+uses a first-order Laplace engine with Gaussian latent random effects, with
+dense algebra by default and sparse algebra on request through
+`gt_control(discrete = list(engine = "sparse"))`; `gt_preflight()` reports the
+selected engine's limits, and changing the link does not remove the
+random-effects distribution assumption. Discrete fits report point estimates
+unless `check_hessian = TRUE` requests observed information. A boundary source
+can be held at its fitted covariance matrix to calculate conditional intervals
+from the remaining coordinates, if the information checks pass. Read the named
+conditioning sources in the result: these intervals exclude their estimation
+and boundary-selection uncertainty and retain the Laplace assumption. Analytic reliability and D
 studies require complete balanced coded panels even when discrete fitting admits
-missing whole cells.
+missing whole cells; observed-score, category-vector and decision targets are
+separate simulated targets from `gt_categorical_target()`.
+
+For real native data, a separate installed workflow declares the two specific
+whole-data requests used in the version 1.0 project records: two ordinal
+drug-review outcomes (efficacy and safety), and the three binary mental-health
+groups. Both retain 21,600 rows and ten declared sources. The records report
+numerical acceptance on macOS and Linux, with sparse analytic-gradient fitting
+and projected boundary escape. Those runs lacked ordinary information at
+singular sources. A later macOS analysis kept the accepted parameter estimates
+unchanged and calculated conditional intervals with the identified source
+matrices held fixed. These were nonzero singular matrices, not discarded
+sources. The point fits come from development source 2fc771b, not from a refit
+of the 1.0.0 archive, and no Linux conditional-information or repeated-sampling
+coverage result is asserted.
+The all-four-aspect and six-flag models remain outside this two-model example.
+
+These long fits are not run while building this synthetic vignette.
+
+For a full run, set `OMP_NUM_THREADS`, `OPENBLAS_NUM_THREADS`,
+`MKL_NUM_THREADS` and `VECLIB_MAXIMUM_THREADS` to `1` in the environment that
+launches R, before R starts. Full mode refuses missing or different values.
+Setting them inside an existing R session does not reliably change an already
+initialized numerical library. Install the package archive into an isolated
+library and supply that same archive below. Sourcing the installed script
+defines a helper without starting the fits:
+
+```{r native-workflow, eval=FALSE, purl=FALSE}
+source(system.file("examples", "native_1_0_workflow.R",
+                   package = "Gtheory4LLM", mustWork = TRUE))
+gt_native_workflow(mode = "full", output_dir = "native-1.0-results",
+  archive_path = "Gtheory4LLM_1.0.0.tar.gz")
+```
+
+The helper's `mode = "smoke"` uses a small synthetic fixture to check the
+workflow, not to reproduce a native fit. Its full mode retains the specified
+requests and records numerical rejection, boundary conditioning and any missing
+intervals. Its comparison policy separates the historical point-fit references
+from the saved macOS conditional arithmetic. Passing a prospective interval
+comparison is not a coverage study. Follow the
+[native workflow guide](https://github.com/Veronica0206/Gtheory4LLM/blob/main/docs/REAL_DATA_WORKFLOW.md)
+for the precise source models and result interpretation.
 
 At one observation per object-by-facets cell, a discrete fit cannot identify the
 full-cell source that the default design requests. Declare the same design

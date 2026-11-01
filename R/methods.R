@@ -5,10 +5,9 @@
 # Standard R extractors for fitted G-theory models.
 #
 # These exist so that a fit behaves like other R model objects where that is
-# honest, and refuses where it is not. The refusals are the point: the Gaussian
-# outcome means are profiled rather than freely estimated, and the discrete
-# engine computes no observed information at all, so neither has a sampling
-# covariance matrix to hand back. Inventing one would be worse than an error.
+# honest, and refuses where the package has no implemented extractor. Gaussian
+# source-covariance uncertainty is distinct from uncertainty in outcome means;
+# optional discrete information includes nuisance parameters on optimizer scales.
 
 .gt_require_fit <- function(object) {
   if (!inherits(object, "gt_fit")) stop("Expected a gt_fit object.", call. = FALSE)
@@ -27,6 +26,82 @@
 nobs.gt_fit <- function(object, ...) {
   .gt_require_fit(object)
   as.integer(object$N)
+}
+
+# The model formula of any fit. A fit declared by formula returns that formula;
+# a fit declared with gt_design() returns its outcomes and requested sources.
+# Additional declaration metadata is not representable by a source formula.
+
+formula.gt_fit <- function(x, ...) {
+  .gt_require_fit(x)
+  text <- x$design$formula
+  if (is.null(text)) {
+    # Build language objects instead of parsing quoted names: backticks and
+    # backslashes are valid column names and need no manual escaping here.
+    outcomes <- lapply(x$outcomes, as.name)
+    lhs <- if (length(outcomes) == 1L) outcomes[[1L]] else
+      as.call(c(list(as.name("cbind")), outcomes))
+    terms <- lapply(strsplit(x$design$terms_requested, ":", fixed = TRUE), function(parts)
+      Reduce(function(a, b) call(":", a, b), lapply(parts, as.name)))
+    rhs <- Reduce(function(a, b) call("+", a, b), terms)
+    text <- call("~", lhs, rhs)
+  }
+  stats::as.formula(text, env = globalenv())
+}
+
+# Refit with an edited model or edited arguments, as update() does for other
+# model objects. The recorded call already names every argument, so a new
+# formula replaces the outcomes and design it was fitted with, and the object
+# of measurement is carried along explicitly so that re-ordering the formula
+# cannot change the scientific target of the refit.
+update.gt_fit <- function(object, formula., ..., evaluate = TRUE) {
+  .gt_require_fit(object)
+  call <- object$call
+  if (!is.call(call)) stop("This fit does not record the call that produced it.", call. = FALSE)
+  extras <- match.call(expand.dots = FALSE)$...
+  if (identical(call[["data"]], as.name("<dropped>")) && is.null(extras[["data"]]))
+    stop("This fit was stored without its data (retain = list(data = FALSE)); supply data = to update().",
+         call. = FALSE)
+  if (!missing(formula.)) {
+    if (!is.null(object$design$batch) || !identical(as.integer(object$design$replicates), 1L))
+      stop("A formula cannot carry a batch declaration or replicates; declare the new model with gt_design() and refit.",
+           call. = FALSE)
+    if (length(object$design$nested))
+      stop("A formula cannot carry explicit nesting metadata; declare the new model with gt_design() and refit.",
+           call. = FALSE)
+    absent_facets <- setdiff(object$design$facets,
+      unlist(strsplit(object$design$terms_requested, ":", fixed = TRUE), use.names = FALSE))
+    if (length(absent_facets))
+      stop("A formula cannot carry declared facets absent from the random sources: ",
+           paste(absent_facets, collapse = ", "),
+           ". Declare the new model with gt_design() and refit.", call. = FALSE)
+    call[["formula"]] <- stats::update.formula(formula(object), formula.)
+    # Removing an absent element from a call is an error, unlike for a list.
+    for (name in intersect(c("outcomes", "design"), names(call))) call[[name]] <- NULL
+    if (is.null(call[["measured"]])) call[["measured"]] <- object$design$object
+  }
+  if (length(extras)) {
+    existing <- names(extras) %in% names(call)
+    for (name in names(extras)[existing]) call[[name]] <- extras[[name]]
+    if (any(!existing)) call <- as.call(c(as.list(call), extras[!existing]))
+  }
+  if (evaluate) eval(call, parent.frame()) else call
+}
+
+# Minus twice the fitted objective: the restricted log likelihood under REML,
+# the profile log likelihood under ML, and the first-order Laplace
+# approximation for discrete outcomes.
+#
+# Unlike logLik(), this is returned for a fit that failed numerical
+# acceptance. The objective where the optimizer stopped is what a user reads
+# to see how far a refused fit got, and reporting it is not a verdict:
+# model selection goes through logLik(), which refuses such a fit.
+deviance.gt_fit <- function(object, ...) {
+  .gt_require_fit(object)
+  value <- object$minus2loglik
+  if (!is.numeric(value) || length(value) != 1L || !is.finite(value))
+    stop("This fit does not record a finite objective value.", call. = FALSE)
+  as.numeric(value)
 }
 
 # Log likelihood with the parameter count each estimator actually fitted.
@@ -98,7 +173,8 @@ coef.gt_fit <- function(object, ...) {
 # type = "components" gives the delta-method covariance of the unique source
 # covariance entries, labelled source[row,column]; this is what a coefficient
 # interval is built from. type = "parameters" gives the underlying free
-# optimizer-parameter covariance, 2 H^-1 on the -2 log likelihood scale.
+# optimizer-parameter covariance: 2 H^-1 for Gaussian -2 log likelihood,
+# H^-1 for the discrete negative log likelihood, including nuisance parameters.
 gt_component_vcov <- function(fit, type = c("components", "parameters"), ...) {
   .gt_require_fit(fit)
   type <- match.arg(type)
@@ -112,9 +188,22 @@ gt_component_vcov <- function(fit, type = c("components", "parameters"), ...) {
   value <- if (type == "components") record$entry_covariance else record$parameter_covariance
   if (!is.matrix(value))
     stop("This fit does not carry a ", type, " covariance matrix.", call. = FALSE)
+  if (type == "components" && is.null(dimnames(value))) {
+    entries <- record$entries
+    if (!is.data.frame(entries) || !all(c("component", "row", "column") %in% names(entries)) ||
+        nrow(entries) != nrow(value) || nrow(value) != ncol(value))
+      stop("The source-covariance uncertainty record has no matching entry labels.", call. = FALSE)
+    labels <- paste0(entries$component, "[", entries$row, ",", entries$column, "]")
+    dimnames(value) <- list(labels, labels)
+  }
   attr(value, "scope") <- if (type == "components")
-    "Unique source covariance entries." else "Free optimizer parameters."
+    "Unique source covariance entries." else if (.gt_is_gaussian(fit)) "Free optimizer parameters." else
+      "Free optimizer parameters, including nuisance intercept and threshold coordinates."
   attr(value, "method") <- record$method
+  if (!.gt_is_gaussian(fit)) {
+    attr(value, "approximation") <- record$approximation
+    attr(value, "hessian_scale") <- record$hessian_scale
+  }
   # Every fixed component is named; the zero subset is named separately so the
   # older attribute keeps meaning exactly what it says.
   kinds <- record$fixed_component_kinds
@@ -126,20 +215,23 @@ gt_component_vcov <- function(fit, type = c("components", "parameters"), ...) {
 
 # The covariance of coef(), which this implementation does not estimate.
 #
-# Gaussian outcome means are profiled out of the likelihood rather than fitted
-# as free parameters, so there is no curvature for them to report; the discrete
-# engine computes no observed information for anything. Rather than return a
+# Profiling Gaussian means does not prevent their uncertainty from being
+# estimated, but this package does not implement that extractor, including for
+# the lme4 engine. Optional discrete information is in stored parameter coordinates,
+# not the natural threshold/contrast scale returned by coef(). Rather than return a
 # different matrix under a name that promises this one, this says so and points
 # at the function that does have a covariance matrix to give. Defining the
 # method at all is deliberate: without it, vcov() would reach vcov.default and
 # fail with a message about a missing summary component instead.
 vcov.gt_fit <- function(object, ...) {
   .gt_require_fit(object)
-  detail <- if (.gt_is_gaussian(object))
-    paste("Gaussian outcome means are profiled out of the likelihood rather than",
-          "estimated as free parameters, so this engine computes no curvature for them.") else
-    paste("The dense first-order Laplace engine computes no observed information,",
-          "so its location parameters are point estimates only.")
+  detail <- if (.gt_is_gaussian(object) && identical(object$engine, "lme4_gaussian_mixed_model"))
+    "The lme4 model's fixed-effect covariance is not exposed by this package's vcov() method." else
+    if (.gt_is_gaussian(object))
+    paste("This package computes source-covariance uncertainty where available,",
+          "but has no implemented covariance extractor for the profiled outcome means.") else
+    paste("Optional discrete information is in stored parameter coordinates;",
+          "a covariance extractor matching coef() on its location and threshold scales is not implemented.")
   stop("The sampling covariance of coef() is not available for a gt_fit: ", detail,
        " For the covariance of the estimated source covariances, which is what",
        " gt_reliability() propagates, use gt_component_vcov(fit).", call. = FALSE)
@@ -147,8 +239,19 @@ vcov.gt_fit <- function(object, ...) {
 
 print.gt_diagnostics <- function(x, ...) {
   cat("G-theory fit diagnostics |", if (length(x$engine)) x$engine else "engine not recorded", "\n")
-  cat("Estimator:", x$estimator, "\n")
+  cat("Estimator:", x$estimator, "| approximation:",
+      if (length(x$approximation)) x$approximation else "not recorded", "\n")
   .gt_print_fit_status(x)
+  gradient <- x$gradient
+  if (is.list(gradient) && identical(gradient$route, "analytic"))
+    cat("Outer gradient: analytic |", gradient$gradient_evaluations, "gradients |",
+        gradient$refusals, "refused\n")
+  init <- x$initialization
+  if (!is.null(init) && !identical(init$status, "not_applicable"))
+    cat("Square-root initialization:", init$status,
+        if (!is.null(init$handoff_attempt) && !is.na(init$handoff_attempt))
+          paste0("(handed to attempt ", init$handoff_attempt, ")") else
+        if (length(init$reason)) paste0("(", init$reason, ")") else "", "\n")
   # The staged summary is the reason a reader does not have to reconstruct the
   # numerical pathway from private records, so printing has to show it.
   if (inherits(x$stages, "gt_diagnostic_stages")) {

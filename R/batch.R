@@ -79,6 +79,18 @@ gt_batch <- function(size, order = NULL, by = NULL, sequential = FALSE, neighbor
                  id = id, assumption = paste(assumption, collapse = " ")), class = "gt_batch")
 }
 
+print.gt_batch <- function(x, ...) {
+  cat("Declared batches:", x$size, "items per call\n")
+  cat("Calls:", if (is.null(x$id)) "inferred from the item order" else paste("recorded in column", x$id),
+      "| order:", if (is.null(x$order)) "as the data are stored" else paste("column", x$order), "\n")
+  if (!is.null(x$by)) cat("Dependence may differ by:", x$by, "\n")
+  patterns <- c(if (x$sequential) paste0("sequential (reach ", x$sequential, ")"),
+                if (x$neighbor) paste0("neighbour (reach ", x$neighbor, ")"))
+  cat("Positional patterns:", if (length(patterns)) paste(patterns, collapse = ", ") else "none declared", "\n")
+  .gt_cat_wrap(x$assumption, exdent = 0L)
+  invisible(x)
+}
+
 .gt_batch_order_values <- function(data, batch) {
   if (!batch$order %in% names(data))
     stop("The batch order column ", sQuote(batch$order), " is not in the data.", call. = FALSE)
@@ -191,6 +203,15 @@ gt_batch <- function(size, order = NULL, by = NULL, sequential = FALSE, neighbor
   no <- function(reason) list(modelled = FALSE, reason = reason)
   if (!identical(as.integer(design$replicates), 1L))
     return(no("the design declares more than one row in a cell"))
+  # Fixed-layout call covariance requires each item under every coded condition
+  # exactly once. Gaussian preparation used to enforce this downstream; the
+  # categorical engine also admits incomplete panels, so check the call scope
+  # here before either engine or preflight can report it as modelled.
+  variables <- c(design$object, design$facets)
+  counts <- vapply(data[variables], function(x) length(unique(x)), integer(1))
+  if (as.double(nrow(data)) != prod(as.double(counts)) ||
+      anyDuplicated(.gt_tuple_key(data, variables)))
+    return(no("fixed call effects require a complete balanced panel with one row per cell"))
   conditions <- if (length(design$facets)) .gt_tuple_key(data, design$facets) else rep("1", nrow(data))
   if (is.null(batch$id)) {
     found <- .gt_batch_resolve(data, design)

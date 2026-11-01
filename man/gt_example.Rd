@@ -1,18 +1,26 @@
 \name{gt_example}
 \alias{gt_example}
+\alias{print.gt_example}
 \title{Load Modeling Tables from Three LLM-Annotated Datasets}
 \description{Lists eight documented outcome sets or loads their design columns and modeled outcomes. Installed resources omit raw text and API metadata.}
 \usage{
-gt_example(name = NULL, coding = c("native", "manuscript"),
+gt_example(name = NULL, coding = c("native", "numeric", "manuscript"),
   directory = NULL)
+\method{print}{gt_example}(x, ...)
 }
 \arguments{
 \item{name}{Outcome-set name, or NULL to list available sets.}
-\item{coding}{Use \code{"native"} to preserve response types. Use \code{"manuscript"} for the seven original Gaussian working-score codings.}
+\item{coding}{Use \code{"native"} to preserve response types. Use \code{"numeric"} for the category codes as numbers with Gaussian working-score families, available for seven sets. \code{"manuscript"} is the deprecated name of \code{"numeric"}: it returns the same tables with a warning.}
 \item{directory}{Optional directory containing example RDS resources or source CSV files, supplied explicitly as one nonempty path. A file named \code{<name>.rds} takes precedence over CSV loading. An installed package always loads bundled RDS resources when this argument is omitted, regardless of workspace variables.}
+\item{x}{A \code{gt_example} object for the print method.}
+\item{...}{Further print arguments; currently unused.}
 }
-\value{A catalog data frame when name is NULL. Otherwise a list with data, outcome names, observation families, object and facet names, example name, coding, source, and interpretation notes. Installed resources also provide portable source-provenance metadata.}
-\details{Every set retains 21,600 measurement rows: 100 text objects by 4 evaluators, 3 prompts, 6 temperatures, and 3 seeds. Full tables exceed default dense discrete fitting limits; use a predeclared small panel or a future scalable backend for discrete examples.
+\value{A catalog data frame when name is NULL. Otherwise a \code{gt_example} list with data, outcome names, observation families, object and facet names, example name, coding, source, and interpretation notes. Installed resources also provide portable source-provenance metadata. \code{print()} describes the set without printing any rows and returns the object invisibly.}
+\details{Load these installed resources with \code{gt_example()}, not
+\code{data()}. The loader keeps the chosen outcome coding, its family
+specification, and source provenance together with the measurement table.
+
+Every set retains 21,600 measurement rows: 100 text objects by 4 evaluators, 3 prompts, 6 temperatures, and 3 seeds. Full tables exceed default discrete observation and random-dimension limits. The sparse engine changes the matrix calculations without relaxing those guards or qualifying full-panel fits; use a predeclared small panel for bounded discrete examples.
 
 Available outcome sets are:
 \itemize{
@@ -25,7 +33,7 @@ Available outcome sets are:
 \item \code{drug_review_4aspect}: four ordinal aspects.
 \item \code{mental_health_nominal}: seven unordered categories.
 }
-The nominal set has no manuscript-score coding. Detailed variable definitions,
+The nominal set has no numeric coding. Detailed variable definitions,
 category mappings, preprocessing notes, and the corresponding annotation-paper
 and original-corpus references are provided in
 the \link[=gtheory_hate_speech]{Hate-Speech},

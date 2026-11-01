@@ -13,6 +13,12 @@ gt_score <- function(weights) {
   structure(list(weights = weights, normalization = "as_supplied"), class = "gt_score")
 }
 
+print.gt_score <- function(x, ...) {
+  cat("Composite score weights (", x$normalization, "): ",
+      paste(names(x$weights), format(x$weights, trim = TRUE), sep = " = ", collapse = ", "), "\n", sep = "")
+  invisible(x)
+}
+
 # Panel facts for the balanced-panel rules, from the data where it was kept.
 .gt_reliability_panel <- function(fit, dimensions) {
   if (is.data.frame(fit$data)) {
@@ -28,67 +34,121 @@ gt_score <- function(weights) {
        cell_replication = panel$cell_replication)
 }
 
-.gt_reliability_context <- function(fit, scale) {
+.gt_reliability_context <- function(fit, scale, projection = NULL) {
   if (!inherits(fit, "gt_fit")) stop("Expected a gt_fit object.", call. = FALSE)
   if (!.gt_fit_usable(fit))
     stop("Reliability and D studies require a numerically converged fit. Inspect gt_diagnostics(fit) and resolve the fitting failure first.", call. = FALSE)
   types <- vapply(fit$families, `[[`, character(1), "family")
   gaussian <- all(types == "gaussian")
+  projected <- !is.null(projection)
+  if (projected && (!identical(projection, "balanced") || !gaussian ||
+      length(fit$outcomes) != 1L || !identical(fit$design$panel_type, "observed") ||
+      !isTRUE(fit$projection$required) ||
+      !identical(fit$projection$target, "intended_complete_balanced")))
+    stop("projection = 'balanced' requires a univariate observed-panel Gaussian fit.", call. = FALSE)
   if (is.null(scale)) {
-    if (!gaussian) stop("For binary/ordinal fits, explicitly request scale='latent'; observed-score coefficients need a separate integration method.", call. = FALSE)
+    if (!gaussian) stop("For binary, ordinal or nominal fits, explicitly request scale='latent'; use gt_categorical_target() for separately defined observed-score, category-vector or decision targets.", call. = FALSE)
     scale <- "observed"
   }
   if (!is.character(scale) || length(scale) != 1L || is.na(scale)) stop("Specify one coefficient scale.", call. = FALSE)
-  if (any(types == "categorical"))
-    stop("Unordered categorical outcomes have no default scalar G/Phi. Define a substantive score or category-probability estimand before computing reliability; this is not implemented yet.", call. = FALSE)
   if ((gaussian && scale != "observed") || (!gaussian && scale != "latent"))
-    stop("This implementation supports observed Gaussian coefficients and identified latent binary/ordinal coefficients only.", call. = FALSE)
+    stop("This implementation supports observed Gaussian coefficients and identified latent binary, ordinal and nominal coefficients only.", call. = FALSE)
+  layout <- .gt_reliability_layout(fit, types)
+  if (any(types == "categorical") && identical(fit$covariance, "diagonal"))
+    stop("A diagonal covariance on a nominal outcome's category contrasts is a different model ",
+         "for each reference category, so its coefficient is not defined. Refit with ",
+         "covariance = \"exchangeable\" or \"unstructured\".", call. = FALSE)
   # Check the retained data when it is present, so a panel edited after fitting
   # is still caught. When the caller asked not to keep it, fall back to the
   # summary recorded at fitting time and apply exactly the same two rules.
   dimensions <- c(fit$design$object, fit$design$facets)
   panel <- .gt_reliability_panel(fit, dimensions)
-  if (panel$rows != prod(panel$counts) * fit$design$replicates)
-    stop("Analytic coefficients currently require a complete balanced coded panel; unbalanced allocations need separate D-study integration.", call. = FALSE)
+  if (!projected && panel$rows != prod(panel$counts) * fit$design$replicates)
+    stop(if (identical(fit$design$panel_type, "observed"))
+      paste("Analytic coefficients require a complete balanced coded panel. This observed-row fit",
+            "can be projected to an intended balanced allocation with",
+            "gt_dstudy(fit, grid, projection = \"balanced\"); reliability of the incomplete",
+            "observed allocation is not implemented.") else
+      "Analytic coefficients currently require a complete balanced coded panel; unbalanced allocations need separate D-study integration.",
+      call. = FALSE)
   if (any(panel$cell_replication != fit$design$replicates))
     stop("Analytic coefficients require the declared equal within-cell replication.", call. = FALSE)
   counts <- panel$counts
   components <- fit$covariance_components
-  if (!gaussian) {
-    latent_variance <- vapply(fit$families, function(f)
-      if (f$link == "probit") 1 else pi^2 / 3, numeric(1))
-    components$Residual <- diag(latent_variance, nrow = length(latent_variance))
-    dimnames(components$Residual) <- list(fit$outcomes, fit$outcomes)
-  }
+  if (!gaussian) components$Residual <- layout$residual
   # A call effect is shared by the items of one call and by no others, so its
   # part in relative error depends on which items share calls. The weights
   # below know nothing of that and would count it as error common to every
   # item. The separate batch-aware API requires explicit fixed-layout targets.
   if (identical(.gt_batch_status(fit$design)$status, "modelled"))
-    stop("This fit models a call effect. Use gt_batch_reliability() or gt_batch_dstudy() ",
+    stop("This fit models a call effect. Use ",
+         if (gaussian) "gt_batch_reliability() or gt_batch_dstudy() " else "gt_categorical_target() ",
          "for explicit targets conditional on its fixed batching layout. The ordinary ",
          "gt_reliability()/gt_dstudy() coefficients do not account for shared calls.", call. = FALSE)
   expected <- c(fit$design$terms, "Residual")
   if (!all(expected %in% names(components))) stop("Missing fitted covariance components.", call. = FALSE)
+  q <- length(layout$dimensions)
   if (any(vapply(components[expected], function(x)
-    !is.matrix(x) || !identical(dim(x), c(length(fit$outcomes), length(fit$outcomes))) ||
-      any(!is.finite(x)), logical(1))))
+    !is.matrix(x) || !identical(dim(x), c(q, q)) || any(!is.finite(x)), logical(1))))
     stop("Source covariance dimensions do not match the outcome dimensions.", call. = FALSE)
   list(components = components, counts = counts[fit$design$facets], scale = scale,
        gaussian = gaussian, replicates = fit$design$replicates,
+       dimensions = layout$dimensions, outcome_dimensions = layout$outcome_dimensions,
+       nominal = layout$nominal,
+       projection = if (projected) fit$projection else NULL,
        uncertainty = .gt_coefficient_uncertainty_source(fit, gaussian))
 }
 
-# Only a fitted Gaussian source covariance carries a usable curvature-based
-# covariance matrix. A latent discrete scale additionally holds its residual
-# variance fixed by the link, which is not an estimated quantity at all.
+# Latent dimensions per outcome and the residual covariance the links fix. A
+# Gaussian or binary or ordinal outcome has one dimension, named after the
+# outcome. A nominal outcome with K categories has K - 1 contrast dimensions
+# against its reference category; its residual is the Gumbel noise of the K
+# category utilities on those contrasts, (pi^2 / 6)(I + 11'). Probit residuals
+# are 1 and logit residuals pi^2 / 3, which is the K = 2 case of the nominal
+# form.
+.gt_reliability_layout <- function(fit, types) {
+  one_each <- function() list(dimensions = fit$outcomes,
+    outcome_dimensions = stats::setNames(as.list(seq_along(fit$outcomes)), fit$outcomes),
+    nominal = stats::setNames(rep(FALSE, length(fit$outcomes)), fit$outcomes))
+  if (all(types == "gaussian")) return(c(one_each(), list(residual = NULL)))
+  map <- fit$link_dimensions
+  if (is.null(map)) {
+    if (any(types == "categorical"))
+      stop("This fit does not record its nominal outcome's contrast dimensions; refit it.", call. = FALSE)
+    layout <- one_each()
+  } else {
+    layout <- list(dimensions = as.character(map$dimension),
+      outcome_dimensions = stats::setNames(lapply(fit$outcomes, function(o) which(map$outcome == o)),
+                                           fit$outcomes),
+      nominal = stats::setNames(types == "categorical", fit$outcomes))
+  }
+  for (j in seq_along(fit$outcomes)) {
+    width <- length(layout$outcome_dimensions[[j]])
+    family <- fit$families[[j]]
+    expected <- if (identical(family$family, "categorical")) length(family$levels) - 1L else 1L
+    if (!identical(width, as.integer(expected)))
+      stop("The fit's latent dimensions do not match outcome '", fit$outcomes[[j]],
+           "': ", width, " recorded, ", expected, " expected from its categories.", call. = FALSE)
+  }
+  q <- length(layout$dimensions)
+  residual <- matrix(0, q, q, dimnames = list(layout$dimensions, layout$dimensions))
+  for (j in seq_along(fit$outcomes)) {
+    d <- layout$outcome_dimensions[[j]]
+    family <- fit$families[[j]]
+    residual[d, d] <- if (identical(family$family, "categorical"))
+      (pi^2 / 6) * (diag(length(d)) + matrix(1, length(d), length(d))) else
+      if (identical(family$link, "probit")) 1 else pi^2 / 3
+  }
+  c(layout, list(residual = residual))
+}
+
+# A latent discrete scale holds its residual variance fixed by the link. Its
+# optional full-information covariance maps estimated sources only.
 .gt_coefficient_uncertainty_source <- function(fit, gaussian) {
   unavailable <- function(reason) list(available = FALSE, reason = reason,
     entries = NULL, entry_covariance = NULL, method = NA_character_,
     boundary_components = character(), restricted_to_interior = FALSE,
     fixed_components = character(), fixed_component_kinds = character())
-  if (!gaussian)
-    return(unavailable("Standard errors are not implemented for the discrete Laplace engine; its coefficients are point estimates only."))
   record <- fit$uncertainty
   if (!is.list(record) || !isTRUE(record$available))
     return(unavailable(if (is.list(record) && length(record$reason) && !is.na(record$reason))
@@ -171,12 +231,18 @@ gt_score <- function(weights) {
 # fixed: Instrumentation facets treated as fixed rather than randomly
 #   sampled. Defaults to none, reproducing the fully random model.
 # level: Confidence level for the reported coefficient intervals.
+# bootstrap: Optional gt_bootstrap() result for this fit; its replicates then
+#   supply the standard errors and intervals in place of the delta method.
+# interval_type: "wald" without a bootstrap; "percentile" (default) or "bca" with one.
 gt_reliability <- function(fit, scale = NULL, score = NULL, design = NULL,
-                           counts = NULL, fixed = character(), level = 0.95) {
+                           counts = NULL, fixed = character(), level = 0.95,
+                           bootstrap = NULL, interval_type = NULL) {
   if (!is.null(design) && !is.null(counts))
     stop("Supply counts or its compatibility alias design, not both.", call. = FALSE)
   if (!is.null(counts)) design <- counts
   .gt_check_level(level)
+  interval <- .gt_interval_method(bootstrap, interval_type)
+  if (!is.null(bootstrap)) .gt_bootstrap_match(fit, bootstrap)
   context <- .gt_reliability_context(fit, scale)
   counts <- context$counts
   if (!is.null(design)) {
@@ -187,7 +253,12 @@ gt_reliability <- function(fit, scale = NULL, score = NULL, design = NULL,
     counts[names(design)] <- design
   }
   fixed <- .gt_reliability_fixed(fit, fixed, counts, context$counts)
-  .gt_reliability_kernel(fit, context, counts, score, fixed, level)
+  result <- .gt_reliability_kernel(fit, context, counts, score, fixed, level)
+  if (is.null(bootstrap)) return(result)
+  result <- .gt_bootstrap_coefficients(result, fit, context, counts, score, fixed, level,
+                                       bootstrap, interval)
+  result$uncertainty <- .gt_bootstrap_uncertainty(bootstrap, interval)
+  result
 }
 
 .gt_check_level <- function(level) {
@@ -206,8 +277,9 @@ gt_reliability <- function(fit, scale = NULL, score = NULL, design = NULL,
   total <- universe + error
   if (!isTRUE(record$available) || !is.finite(total) || total <= 0) return(NA_real_)
   entries <- record$entries
-  row_position <- match(entries$row, fit$outcomes)
-  column_position <- match(entries$column, fit$outcomes)
+  labels <- if (is.null(context$dimensions)) fit$outcomes else context$dimensions
+  row_position <- match(entries$row, labels)
+  column_position <- match(entries$column, labels)
   if (anyNA(row_position) || anyNA(column_position)) return(NA_real_)
   sources <- names(universe_weights)
   if (any(!entries$component %in% sources)) return(NA_real_)
@@ -215,6 +287,64 @@ gt_reliability <- function(fit, scale = NULL, score = NULL, design = NULL,
                  universe * error_weights[entries$component]) / total^2
   multiplier <- ifelse(row_position == column_position, 1, 2)
   gradient <- as.numeric(per_source) * weight[row_position] * weight[column_position] * multiplier
+  variance <- drop(crossprod(gradient, record$entry_covariance %*% gradient))
+  if (!is.finite(variance) || variance < 0) return(NA_real_)
+  sqrt(variance)
+}
+
+# A nominal outcome's coefficients: the generalized eigenvalues of its universe
+# covariance U relative to U + E on its K - 1 contrast dimensions, reported as
+# their mean, smallest and largest. Generalized eigenvalues are unchanged by any
+# invertible change of the contrast basis, so the coefficients do not depend on
+# the reference category or on how the categories are labelled; the largest is
+# the reliability of the best linear composite of the contrasts (Joe and
+# Woodward, 1976). With one contrast this is the binary ratio.
+.gt_nominal_eigenvalues <- function(universe, error) {
+  total <- universe + error
+  unavailable <- rep(NA_real_, nrow(universe))
+  if (any(!is.finite(total))) return(unavailable)
+  # Whiten the symmetric generalized eigenproblem with T = R'R. Forming
+  # solve(T, U) creates a nonsymmetric problem and rejects a finite positive
+  # definite T solely because its condition number is large. This occurs for
+  # a singular universe covariance at a large, but allowed, future allocation.
+  # Triangular whitening preserves the zero-signal directions and needs no
+  # artificial ridge; an unresolved Cholesky factor remains unavailable.
+  values <- tryCatch({
+    root <- chol(total)
+    inverse_root <- backsolve(root, diag(nrow(total)))
+    whitened <- crossprod(inverse_root, universe %*% inverse_root)
+    if (any(!is.finite(whitened))) return(unavailable)
+    eigen(whitened, symmetric = TRUE, only.values = TRUE)$values
+  }, error = function(e) unavailable)
+  sort(pmin(1, pmax(0, values)), decreasing = TRUE, na.last = TRUE)
+}
+
+# Delta-method standard error of the mean generalized eigenvalue,
+# tr(T^-1 U) / m with T = U + E. For a source s entering U with weight u_s and
+# E with weight e_s, d tr(T^-1 U) = tr(A_s dS) with
+# A_s = u_s T^-1 - (u_s + e_s) T^-1 U T^-1; an off-diagonal entry counts twice.
+.gt_nominal_standard_error <- function(context, dims, universe, error,
+                                       universe_weights, error_weights) {
+  record <- context$uncertainty
+  if (!isTRUE(record$available)) return(NA_real_)
+  total <- universe + error
+  inverse <- tryCatch(solve(total), error = function(e) NULL)
+  if (is.null(inverse) || any(!is.finite(inverse))) return(NA_real_)
+  entries <- record$entries
+  sources <- names(universe_weights)
+  if (any(!entries$component %in% sources)) return(NA_real_)
+  labels <- context$dimensions[dims]
+  middle <- inverse %*% universe %*% inverse
+  m <- length(dims)
+  gradient <- vapply(seq_len(nrow(entries)), function(r) {
+    a <- match(entries$row[[r]], labels)
+    b <- match(entries$column[[r]], labels)
+    if (is.na(a) || is.na(b)) return(0)
+    source <- entries$component[[r]]
+    A <- universe_weights[[source]] * inverse -
+      (universe_weights[[source]] + error_weights[[source]]) * middle
+    (if (a == b) A[a, a] else A[a, b] + A[b, a]) / m
+  }, numeric(1))
   variance <- drop(crossprod(gradient, record$entry_covariance %*% gradient))
   if (!is.finite(variance) || variance < 0) return(NA_real_)
   sqrt(variance)
@@ -237,9 +367,11 @@ gt_reliability <- function(fit, scale = NULL, score = NULL, design = NULL,
   list(lower = lower, upper = upper)
 }
 
-# Context is validated once per D study, independently of grid size.
+# Context is validated once per D study, independently of grid size. With
+# values_only, only the coefficient tables are returned, for bootstrap
+# replicates.
 .gt_reliability_kernel <- function(fit, context, counts, score, fixed = character(),
-                                   level = 0.95) {
+                                   level = 0.95, values_only = FALSE) {
   matrices <- context$components
   weights <- .gt_reliability_weights(fit, counts, context$replicates, fixed)
   combine <- function(w) Reduce(`+`, Map(function(a, M) a * M, w, matrices[names(w)]))
@@ -256,26 +388,58 @@ gt_reliability <- function(fit, scale = NULL, score = NULL, design = NULL,
     interval <- .gt_coefficient_interval(value, standard_error, level)
     c(value = value, se = standard_error, lower = interval$lower, upper = interval$upper)
   }
+  outcome_dimensions <- if (is.null(context$outcome_dimensions))
+    stats::setNames(as.list(seq_along(fit$outcomes)), fit$outcomes) else context$outcome_dimensions
+  q <- nrow(universe)
   unit <- function(j) {
-    w <- numeric(length(fit$outcomes))
-    w[[j]] <- 1
+    w <- numeric(q)
+    w[[outcome_dimensions[[j]]]] <- 1
     w
   }
-  relative_rows <- vapply(seq_along(fit$outcomes),
-    function(j) coefficient(unit(j), relative, weights$relative), numeric(4L))
-  absolute_rows <- vapply(seq_along(fit$outcomes),
-    function(j) coefficient(unit(j), absolute, weights$absolute), numeric(4L))
+  nominal_coefficient <- function(j, error_matrix, error_weights) {
+    d <- outcome_dimensions[[j]]
+    U <- universe[d, d, drop = FALSE]
+    E <- error_matrix[d, d, drop = FALSE]
+    values <- .gt_nominal_eigenvalues(U, E)
+    value <- mean(values)
+    standard_error <- .gt_nominal_standard_error(context, d, U, E, weights$universe, error_weights)
+    interval <- .gt_coefficient_interval(value, standard_error, level)
+    c(value = value, se = standard_error, lower = interval$lower, upper = interval$upper,
+      min = min(values), max = max(values))
+  }
+  single <- function(row) c(row, min = row[["value"]], max = row[["value"]])
+  nominal <- vapply(outcome_dimensions, length, integer(1)) > 1L
+  relative_rows <- vapply(seq_along(fit$outcomes), function(j) if (nominal[[j]])
+    nominal_coefficient(j, relative, weights$relative) else
+    single(coefficient(unit(j), relative, weights$relative)), numeric(6L))
+  absolute_rows <- vapply(seq_along(fit$outcomes), function(j) if (nominal[[j]])
+    nominal_coefficient(j, absolute, weights$absolute) else
+    single(coefficient(unit(j), absolute, weights$absolute)), numeric(6L))
   per_trait <- data.frame(outcome = fit$outcomes,
     Erho2 = relative_rows["value", ], Erho2_se = relative_rows["se", ],
     Erho2_lower = relative_rows["lower", ], Erho2_upper = relative_rows["upper", ],
     Phi = absolute_rows["value", ], Phi_se = absolute_rows["se", ],
     Phi_lower = absolute_rows["lower", ], Phi_upper = absolute_rows["upper", ],
     stringsAsFactors = FALSE)
+  # The range of the generalized eigenvalues is reported only where an outcome
+  # has more than one latent dimension, so other results keep their columns.
+  if (any(nominal)) {
+    per_trait$latent_dimensions <- vapply(outcome_dimensions, length, integer(1))
+    per_trait$Erho2_min <- relative_rows["min", ]
+    per_trait$Erho2_max <- relative_rows["max", ]
+    per_trait$Phi_min <- absolute_rows["min", ]
+    per_trait$Phi_max <- absolute_rows["max", ]
+  }
   composite <- NULL
   if (!is.null(score)) {
+    if (any(nominal))
+      stop("A weighted composite needs a numeric score for every outcome, and a nominal outcome ",
+           "has none. Report the nominal outcome's own coefficients, or define a category ",
+           "target with gt_categorical_target().", call. = FALSE)
     if (!inherits(score, "gt_score") || !setequal(names(score$weights), fit$outcomes))
       stop("score must explicitly weight every outcome exactly once.", call. = FALSE)
-    w <- as.numeric(score$weights[fit$outcomes])
+    w <- numeric(q)
+    for (j in seq_along(fit$outcomes)) w[[outcome_dimensions[[j]]]] <- score$weights[[fit$outcomes[[j]]]]
     relative_composite <- coefficient(w, relative, weights$relative)
     absolute_composite <- coefficient(w, absolute, weights$absolute)
     composite <- data.frame(
@@ -286,6 +450,7 @@ gt_reliability <- function(fit, scale = NULL, score = NULL, design = NULL,
       row.names = NULL)
   }
   rownames(per_trait) <- NULL
+  if (values_only) return(list(per_trait = per_trait, composite = composite))
   structure(list(per_trait = per_trait, composite = composite,
        universe_covariance = universe, relative_error_covariance = relative,
        absolute_error_covariance = absolute, scale = context$scale, score = score,
@@ -297,6 +462,7 @@ gt_reliability <- function(fit, scale = NULL, score = NULL, design = NULL,
        model = if (length(fixed)) "mixed (Brennan 2001): object-by-fixed-facet variance enters the universe score" else
          "fully random facets",
        interpretation = if (context$gaussian) "Gaussian observed-score coefficient" else
+         if (any(nominal)) "Identified latent-response coefficients; for a nominal outcome the mean of the generalized eigenvalues over its category contrasts, with their range; not reliability of observed proportions or category labels" else
          "Identified latent-response coefficient; not reliability of binary proportions or ordinal observed scores",
        batch = .gt_batch_status(fit$design),
        fit_diagnostics = gt_diagnostics(fit)), class = "gt_reliability")
@@ -304,14 +470,23 @@ gt_reliability <- function(fit, scale = NULL, score = NULL, design = NULL,
 
 # Evaluate balanced allocations using the analytic coefficient definitions
 gt_dstudy <- function(fit, grid, scale = NULL, score = NULL, fixed = character(),
-                      level = 0.95) {
+                      level = 0.95, projection = NULL, bootstrap = NULL, interval_type = NULL) {
   .gt_check_level(level)
-  context <- .gt_reliability_context(fit, scale)
+  interval <- .gt_interval_method(bootstrap, interval_type)
+  if (!is.null(bootstrap)) {
+    .gt_bootstrap_match(fit, bootstrap)
+    if (!is.null(projection))
+      stop("A bootstrap does not support projection = 'balanced' from an observed panel.", call. = FALSE)
+  }
+  context <- .gt_reliability_context(fit, scale, projection)
   if (!is.data.frame(grid) || !nrow(grid) || !ncol(grid) || anyDuplicated(names(grid)) ||
       any(!names(grid) %in% names(context$counts)) ||
       !all(vapply(grid, is.numeric, logical(1))))
     stop("grid must be a nonempty numeric data frame of declared instrumentation facet counts.", call. = FALSE)
   values <- as.matrix(grid)
+  if (!is.null(projection) && (!setequal(names(grid), names(context$counts)) || length(fixed)))
+    stop("A balanced projection from an observed panel must supply every facet in grid and keep all facets random.",
+         call. = FALSE)
   if (any(!is.finite(values)) || any(values < 1 | values != floor(values)))
     stop("D-study counts must be positive finite integers.", call. = FALSE)
   allocation <- as.data.frame(as.list(context$counts), check.names = FALSE)[rep(1L, nrow(grid)), , drop = FALSE]
@@ -323,8 +498,10 @@ gt_dstudy <- function(fit, grid, scale = NULL, score = NULL, fixed = character()
     stop("A decision study cannot project over a fixed facet's population; remove ",
          paste(varied, collapse = ", "), " from grid or from fixed.", call. = FALSE)
   result <- lapply(seq_len(nrow(grid)), function(i) {
-    co <- .gt_reliability_kernel(fit, context,
-      unlist(allocation[i, , drop = FALSE], use.names = TRUE), score, fixed, level)
+    counts <- unlist(allocation[i, , drop = FALSE], use.names = TRUE)
+    co <- .gt_reliability_kernel(fit, context, counts, score, fixed, level)
+    if (!is.null(bootstrap))
+      co <- .gt_bootstrap_coefficients(co, fit, context, counts, score, fixed, level, bootstrap, interval)
     table <- data.frame(design_id = i, kind = "outcome", co$per_trait, stringsAsFactors = FALSE)
     if (!is.null(co$composite)) table <- rbind(table,
       data.frame(design_id = i, kind = "composite", outcome = "composite", co$composite))
@@ -334,7 +511,9 @@ gt_dstudy <- function(fit, grid, scale = NULL, score = NULL, fixed = character()
   rownames(results) <- NULL
   structure(list(allocations = allocation, results = results,
                  scale = context$scale, score = score, level = level,
-                 fixed_facets = fixed, uncertainty = context$uncertainty,
+                 fixed_facets = fixed, uncertainty = if (is.null(bootstrap)) context$uncertainty else
+                   .gt_bootstrap_uncertainty(bootstrap, interval),
+                 projection = context$projection,
                  measurements_per_object = apply(allocation, 1L, prod) * context$replicates,
                  extrapolated = apply(allocation, 1L, function(x) any(x > context$counts)),
                  batch = .gt_batch_status(fit$design),
@@ -370,6 +549,8 @@ gt_dstudy <- function(fit, grid, scale = NULL, score = NULL, fixed = character()
   results$uncertainty_reason <- rep(reason, nrow(results))
   results$uncertainty_conditional <- rep(conditional, nrow(results))
   results$uncertainty_conditioning <- rep(conditioning, nrow(results))
+  results$uncertainty_method <- rep(if (length(record$method)) as.character(record$method)[1L] else
+    NA_character_, nrow(results))
   for (coefficient in c("Erho2", "Phi"))
     results[[paste0(coefficient, "_interval_available")]] <-
       is.finite(results[[coefficient]]) & is.finite(results[[paste0(coefficient, "_lower")]]) &
@@ -387,6 +568,9 @@ gt_dstudy <- function(fit, grid, scale = NULL, score = NULL, fixed = character()
   # A column, not only an attribute: a CSV keeps the one and drops the other.
   batch <- .gt_batch_status_of(x)
   results$batch_status <- rep(batch$status, nrow(results))
+  results$projection_target <- if (is.null(x$projection)) NA_character_ else x$projection$target
+  results$projection_assumptions <- if (is.null(x$projection)) NA_character_ else
+    paste(x$projection$assumptions, collapse = "; ")
   rownames(results) <- row.names
   attr(results, "allocation_columns") <- stats::setNames(names(allocations), allocation_columns)
   attr(results, "fixed_facets") <- x$fixed_facets
@@ -394,7 +578,7 @@ gt_dstudy <- function(fit, grid, scale = NULL, score = NULL, fixed = character()
   attr(results, "batch") <- batch
   attr(results, "uncertainty") <- record[intersect(names(record),
     c("available", "reason", "method", "boundary_components", "restricted_to_interior",
-      "fixed_components", "fixed_component_kinds"))]
+      "fixed_components", "fixed_component_kinds", "bootstrap"))]
   attr(results, "interpretation") <- paste("Conditional projections from fitted source covariances;",
     "intervals describe estimation uncertainty, not future-panel prediction or accuracy.")
   results
@@ -499,7 +683,13 @@ gt_dstudy_target <- function(x, target, coefficient = "Erho2", outcome = NULL,
 .gt_print_uncertainty_note <- function(x) {
   record <- x$uncertainty
   if (!is.list(record)) return(invisible(NULL))
-  if (isTRUE(record$available)) {
+  if (isTRUE(record$available) && is.list(record$bootstrap)) {
+    cat(format(100 * x$level, digits = 4), "% intervals: ",
+        if (identical(record$method, "object_bootstrap_bca")) "BCa" else "percentile", ", ",
+        record$bootstrap$unit, " bootstrap with ", record$bootstrap$accepted, " accepted refits of ",
+        record$bootstrap$attempts, " attempts.\n", sep = "")
+    cat("Instrumentation levels are held at those observed; facet sampling is not reflected.\n")
+  } else if (isTRUE(record$available)) {
     cat(format(100 * x$level, digits = 4), "% intervals: delta method on the logit scale from the fitted parameter covariance.\n", sep = "")
     if (isTRUE(record$restricted_to_interior))
       cat("Conditional on ",
@@ -528,6 +718,9 @@ print.gt_reliability <- function(x, ..., digits = 4L, max_rows = 12L) {
     print(.gt_drop_empty_columns(x$composite), row.names = FALSE, digits = digits)
   }
   cat("Erho2: relative comparisons; Phi: absolute decisions.\n")
+  if (!is.null(x$per_trait$latent_dimensions))
+    cat("Nominal outcomes: mean of the generalized eigenvalues over the category contrasts;",
+        "_min and _max give their range.\n")
   .gt_print_uncertainty_note(x)
   if (identical(x$scale, "latent")) cat("Latent-response coefficients; not observed-score reliability.\n")
   if (isTRUE(x$extrapolated)) cat("Allocation exceeds fitted counts; source covariances are held fixed.\n")

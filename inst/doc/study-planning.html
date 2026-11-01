@@ -353,7 +353,7 @@ precision for one final protocol</a></li>
 </ul>
 </div>
 
-<p>This tutorial illustrates the study-planning workflows in source
+<p>This tutorial illustrates the study-planning workflows introduced in
 version 0.5.0. All observations and monetary amounts below are
 synthetic. No requests are executed and no provider prices are
 retrieved.</p>
@@ -389,7 +389,11 @@ measurements</td>
 <p>The first example uses independent-item annotations with item, rater
 and item-by-rater sources. Runs supply replication of those sources
 through distinct coded cells. This working model defines the example’s
-intended score universe.</p>
+intended score universe. It needs <code>gt_design()</code> because
+<code>run</code> is a declared facet without its own random source. The
+formula interface infers facets from source terms and cannot express
+that distinction. Adding a random run source would change this
+model.</p>
 <div class="sourceCode" id="cb1"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb1-1"><a href="#cb1-1" tabindex="-1"></a><span class="fu">library</span>(Gtheory4LLM)</span>
 <span id="cb1-2"><a href="#cb1-2" tabindex="-1"></a><span class="fu">set.seed</span>(<span class="dv">2718</span>)</span>
 <span id="cb1-3"><a href="#cb1-3" tabindex="-1"></a>panel <span class="ot">&lt;-</span> <span class="fu">expand.grid</span>(<span class="at">item =</span> <span class="dv">1</span><span class="sc">:</span><span class="dv">24</span>, <span class="at">rater =</span> <span class="dv">1</span><span class="sc">:</span><span class="dv">4</span>, <span class="at">run =</span> <span class="dv">1</span><span class="sc">:</span><span class="dv">3</span>,</span>
@@ -401,10 +405,22 @@ intended score universe.</p>
 <span id="cb1-9"><a href="#cb1-9" tabindex="-1"></a>                    <span class="at">random =</span> <span class="sc">~</span> item <span class="sc">+</span> rater <span class="sc">+</span> item<span class="sc">:</span>rater)</span>
 <span id="cb1-10"><a href="#cb1-10" tabindex="-1"></a>control <span class="ot">&lt;-</span> <span class="fu">gt_control</span>(<span class="at">gaussian =</span> <span class="fu">list</span>(<span class="at">extra_tries =</span> <span class="dv">2</span><span class="dt">L</span>, <span class="at">retry_seed =</span> <span class="dv">439</span><span class="dt">L</span>))</span>
 <span id="cb1-11"><a href="#cb1-11" tabindex="-1"></a>fit <span class="ot">&lt;-</span> <span class="fu">gt_fit</span>(panel, <span class="st">&quot;quality&quot;</span>, design, <span class="at">control =</span> control)</span>
-<span id="cb1-12"><a href="#cb1-12" tabindex="-1"></a><span class="fu">stopifnot</span>(<span class="fu">isTRUE</span>(fit<span class="sc">$</span>numerically_accepted))</span>
-<span id="cb1-13"><a href="#cb1-13" tabindex="-1"></a><span class="fu">gt_reliability</span>(fit)<span class="sc">$</span>per_trait</span>
-<span id="cb1-14"><a href="#cb1-14" tabindex="-1"></a><span class="co">#&gt;   outcome     Erho2   Erho2_se Erho2_lower Erho2_upper      Phi     Phi_se Phi_lower Phi_upper</span></span>
-<span id="cb1-15"><a href="#cb1-15" tabindex="-1"></a><span class="co">#&gt; 1 quality 0.8954299 0.03560501   0.8025272   0.9474857 0.864711 0.04998046 0.7345082 0.9365736</span></span></code></pre></div>
+<span id="cb1-12"><a href="#cb1-12" tabindex="-1"></a><span class="fu">stopifnot</span>(<span class="fu">isTRUE</span>(<span class="fu">gt_diagnostics</span>(fit)<span class="sc">$</span>numerically_accepted))</span>
+<span id="cb1-13"><a href="#cb1-13" tabindex="-1"></a><span class="fu">subset</span>(<span class="fu">as.data.frame</span>(<span class="fu">gt_reliability</span>(fit)), kind <span class="sc">==</span> <span class="st">&quot;outcome&quot;</span>)</span>
+<span id="cb1-14"><a href="#cb1-14" tabindex="-1"></a><span class="co">#&gt;   design_id    kind outcome     Erho2   Erho2_se Erho2_lower Erho2_upper      Phi     Phi_se</span></span>
+<span id="cb1-15"><a href="#cb1-15" tabindex="-1"></a><span class="co">#&gt; 1         1 outcome quality 0.8954299 0.03560501   0.8025272   0.9474857 0.864711 0.04998046</span></span>
+<span id="cb1-16"><a href="#cb1-16" tabindex="-1"></a><span class="co">#&gt;   Phi_lower Phi_upper allocation_rater allocation_run    scale interval_level</span></span>
+<span id="cb1-17"><a href="#cb1-17" tabindex="-1"></a><span class="co">#&gt; 1 0.7345082 0.9365736                4              3 observed           0.95</span></span>
+<span id="cb1-18"><a href="#cb1-18" tabindex="-1"></a><span class="co">#&gt;   uncertainty_available uncertainty_reason uncertainty_conditional uncertainty_conditioning</span></span>
+<span id="cb1-19"><a href="#cb1-19" tabindex="-1"></a><span class="co">#&gt; 1                  TRUE               &lt;NA&gt;                   FALSE                     &lt;NA&gt;</span></span>
+<span id="cb1-20"><a href="#cb1-20" tabindex="-1"></a><span class="co">#&gt;                                                                                            uncertainty_method</span></span>
+<span id="cb1-21"><a href="#cb1-21" tabindex="-1"></a><span class="co">#&gt; 1 Delta method from the numerically differentiated -2 log likelihood Hessian (parameter covariance 2 * H^-1).</span></span>
+<span id="cb1-22"><a href="#cb1-22" tabindex="-1"></a><span class="co">#&gt;   Erho2_interval_available Phi_interval_available fixed_facets composite_weights</span></span>
+<span id="cb1-23"><a href="#cb1-23" tabindex="-1"></a><span class="co">#&gt; 1                     TRUE                   TRUE                           &lt;NA&gt;</span></span>
+<span id="cb1-24"><a href="#cb1-24" tabindex="-1"></a><span class="co">#&gt;   measurements_per_object measurement_count_exact extrapolated batch_status projection_target</span></span>
+<span id="cb1-25"><a href="#cb1-25" tabindex="-1"></a><span class="co">#&gt; 1                      12                    TRUE        FALSE not_declared              &lt;NA&gt;</span></span>
+<span id="cb1-26"><a href="#cb1-26" tabindex="-1"></a><span class="co">#&gt;   projection_assumptions</span></span>
+<span id="cb1-27"><a href="#cb1-27" tabindex="-1"></a><span class="co">#&gt; 1                   &lt;NA&gt;</span></span></code></pre></div>
 <p>Acceptance permits the supported projections. It does not establish a
 global optimum, adequate pilot precision, labeling accuracy or correct
 source selection for another study.</p>
@@ -473,7 +489,8 @@ dependable by changing a random facet into a fixed one.</p>
 <p>The next synthetic panel adds a shared shift for each call of six
 items. Every condition uses the same grouping. A recorded call
 identifier allows the fit to retain that layout even when rows are
-reordered.</p>
+reordered. Batch declarations also require <code>gt_design()</code>;
+they have no formula syntax.</p>
 <div class="sourceCode" id="cb3"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb3-1"><a href="#cb3-1" tabindex="-1"></a>batched <span class="ot">&lt;-</span> panel</span>
 <span id="cb3-2"><a href="#cb3-2" tabindex="-1"></a>group <span class="ot">&lt;-</span> (batched<span class="sc">$</span>item <span class="sc">-</span> <span class="dv">1</span><span class="dt">L</span>) <span class="sc">%/%</span> <span class="dv">6</span><span class="dt">L</span> <span class="sc">+</span> <span class="dv">1</span><span class="dt">L</span></span>
 <span id="cb3-3"><a href="#cb3-3" tabindex="-1"></a>call_index <span class="ot">&lt;-</span> <span class="fu">as.integer</span>(<span class="fu">interaction</span>(group, batched<span class="sc">$</span>rater, batched<span class="sc">$</span>run, <span class="at">drop =</span> <span class="cn">TRUE</span>))</span>
@@ -482,7 +499,7 @@ reordered.</p>
 <span id="cb3-6"><a href="#cb3-6" tabindex="-1"></a>batch_design <span class="ot">&lt;-</span> <span class="fu">gt_design</span>(<span class="st">&quot;item&quot;</span>, <span class="fu">c</span>(<span class="st">&quot;rater&quot;</span>, <span class="st">&quot;run&quot;</span>),</span>
 <span id="cb3-7"><a href="#cb3-7" tabindex="-1"></a>  <span class="at">random =</span> <span class="sc">~</span> item <span class="sc">+</span> rater <span class="sc">+</span> item<span class="sc">:</span>rater, <span class="at">batch =</span> <span class="fu">gt_batch</span>(<span class="dv">6</span>, <span class="at">id =</span> <span class="st">&quot;call_id&quot;</span>))</span>
 <span id="cb3-8"><a href="#cb3-8" tabindex="-1"></a>batch_fit <span class="ot">&lt;-</span> <span class="fu">gt_fit</span>(batched, <span class="st">&quot;quality&quot;</span>, batch_design, <span class="at">control =</span> control)</span>
-<span id="cb3-9"><a href="#cb3-9" tabindex="-1"></a><span class="fu">stopifnot</span>(<span class="fu">isTRUE</span>(batch_fit<span class="sc">$</span>numerically_accepted))</span>
+<span id="cb3-9"><a href="#cb3-9" tabindex="-1"></a><span class="fu">stopifnot</span>(<span class="fu">isTRUE</span>(<span class="fu">gt_diagnostics</span>(batch_fit)<span class="sc">$</span>numerically_accepted))</span>
 <span id="cb3-10"><a href="#cb3-10" tabindex="-1"></a>within <span class="ot">&lt;-</span> <span class="fu">c</span>(<span class="st">&quot;1&quot;</span> <span class="ot">=</span> <span class="dv">1</span>, <span class="st">&quot;2&quot;</span> <span class="ot">=</span> <span class="sc">-</span><span class="dv">1</span>)</span>
 <span id="cb3-11"><a href="#cb3-11" tabindex="-1"></a>between <span class="ot">&lt;-</span> <span class="fu">c</span>(<span class="st">&quot;1&quot;</span> <span class="ot">=</span> <span class="dv">1</span>, <span class="st">&quot;7&quot;</span> <span class="ot">=</span> <span class="sc">-</span><span class="dv">1</span>)</span>
 <span id="cb3-12"><a href="#cb3-12" tabindex="-1"></a>corpus <span class="ot">&lt;-</span> <span class="fu">setNames</span>(<span class="fu">rep</span>(<span class="dv">1</span> <span class="sc">/</span> <span class="dv">24</span>, <span class="dv">24</span>), <span class="fu">as.character</span>(<span class="dv">1</span><span class="sc">:</span><span class="dv">24</span>))</span>
@@ -591,13 +608,13 @@ four-rater, three-run target.</p>
 <span id="cb5-2"><a href="#cb5-2" tabindex="-1"></a>  <span class="at">grid =</span> <span class="fu">data.frame</span>(<span class="at">n_items =</span> <span class="fu">c</span>(<span class="dv">16</span>, <span class="dv">24</span>), <span class="at">rater =</span> <span class="fu">c</span>(<span class="dv">3</span>, <span class="dv">4</span>)),</span>
 <span id="cb5-3"><a href="#cb5-3" tabindex="-1"></a>  <span class="at">target_counts =</span> <span class="fu">c</span>(<span class="at">rater =</span> <span class="dv">4</span>, <span class="at">run =</span> <span class="dv">3</span>),</span>
 <span id="cb5-4"><a href="#cb5-4" tabindex="-1"></a>  <span class="at">nsim =</span> <span class="dv">2</span>, <span class="at">seed =</span> <span class="dv">2026</span>, <span class="at">coefficient =</span> <span class="st">&quot;Phi&quot;</span>, <span class="at">width_target =</span> <span class="fl">0.25</span>)</span>
-<span id="cb5-5"><a href="#cb5-5" tabindex="-1"></a>precision<span class="sc">$</span>summary</span>
-<span id="cb5-6"><a href="#cb5-6" tabindex="-1"></a><span class="co">#&gt;   design_id attempted accepted preparation_or_fit_errors simulation_errors refused</span></span>
-<span id="cb5-7"><a href="#cb5-7" tabindex="-1"></a><span class="co">#&gt; 1         1         2        2                         0                 0       0</span></span>
-<span id="cb5-8"><a href="#cb5-8" tabindex="-1"></a><span class="co">#&gt; 2         2         2        2                         0                 0       0</span></span>
-<span id="cb5-9"><a href="#cb5-9" tabindex="-1"></a><span class="co">#&gt;   reliability_errors interval_available interval_unavailable conditional_intervals</span></span>
-<span id="cb5-10"><a href="#cb5-10" tabindex="-1"></a><span class="co">#&gt; 1                  0                  2                    0                     0</span></span>
-<span id="cb5-11"><a href="#cb5-11" tabindex="-1"></a><span class="co">#&gt; 2                  0                  2                    0                     0</span></span>
+<span id="cb5-5"><a href="#cb5-5" tabindex="-1"></a><span class="fu">as.data.frame</span>(precision)</span>
+<span id="cb5-6"><a href="#cb5-6" tabindex="-1"></a><span class="co">#&gt;   design_id n_items rater run attempted accepted preparation_or_fit_errors simulation_errors</span></span>
+<span id="cb5-7"><a href="#cb5-7" tabindex="-1"></a><span class="co">#&gt; 1         1      16     3   3         2        2                         0                 0</span></span>
+<span id="cb5-8"><a href="#cb5-8" tabindex="-1"></a><span class="co">#&gt; 2         2      24     4   3         2        2                         0                 0</span></span>
+<span id="cb5-9"><a href="#cb5-9" tabindex="-1"></a><span class="co">#&gt;   refused reliability_errors interval_available interval_unavailable conditional_intervals</span></span>
+<span id="cb5-10"><a href="#cb5-10" tabindex="-1"></a><span class="co">#&gt; 1       0                  0                  2                    0                     0</span></span>
+<span id="cb5-11"><a href="#cb5-11" tabindex="-1"></a><span class="co">#&gt; 2       0                  0                  2                    0                     0</span></span>
 <span id="cb5-12"><a href="#cb5-12" tabindex="-1"></a><span class="co">#&gt;   acceptance_rate acceptance_mcse refusal_rate refusal_mcse error_rate error_mcse</span></span>
 <span id="cb5-13"><a href="#cb5-13" tabindex="-1"></a><span class="co">#&gt; 1               1               0            0            0          0          0</span></span>
 <span id="cb5-14"><a href="#cb5-14" tabindex="-1"></a><span class="co">#&gt; 2               1               0            0            0          0          0</span></span>

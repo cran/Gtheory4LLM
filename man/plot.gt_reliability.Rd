@@ -34,10 +34,29 @@ On narrow devices, long labels are shortened with an ellipsis and a bracketed
 row number referring to \code{as.data.frame(x)}. Full outcome names remain in
 that table. Margins are restored after plotting.
 
-Discrete fits have point estimates only. Their latent-response coefficients
-do not describe observed label proportions or majority votes. Gaussian interval
-and boundary qualifications are described in \code{\link{gt_reliability}}.
+Default discrete delta-method intervals require optional full observed information
+that was requested and passed its acceptance, step-stability and curvature checks; at
+a boundary source they condition on that source held fixed. These asymptotic
+intervals inherit the first-order Laplace approximation. Finite-sample coverage
+is not established. An explicit \code{\link{gt_bootstrap}}
+can instead supply percentile or BCa intervals without observed information;
+these describe object sampling conditional on the observed instrumentation
+levels and on accepted refits, with their separate availability checks.
+Latent-response coefficients do not
+describe observed label proportions or majority votes. Interval and boundary
+qualifications are described in \code{\link{gt_reliability}}.
 The plotting method uses base graphics; PDF and PNG devices can save the
 same figure without additional plotting dependencies.}
 \seealso{\code{\link{gt_reliability}}, \code{\link{gt_dstudy}},
 \code{\link{gt_preflight}}}
+\examples{
+# Entirely synthetic continuous scores.
+d <- expand.grid(item = 1:12, evaluator = 1:3)
+d$quality <- sin(d$item) + d$evaluator / 5 +
+  cos(d$item * d$evaluator) / 4
+fit <- gt_fit(quality ~ item + evaluator, d, measured = "item",
+  control = gt_control(gaussian = list(retry_seed = 42)))
+reliability <- gt_reliability(fit)
+plot(reliability, target = 0.80)
+as.data.frame(reliability)
+}

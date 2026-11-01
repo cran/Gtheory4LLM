@@ -1,13 +1,586 @@
-# Gtheory4LLM 0.5.0 — Study Planning
+# Gtheory4LLM 1.0.0
 
 <!-- release-identity:start -->
-Source version: **0.5.0**.
+Source version: **1.0.0**.
 For versioned archives, manuals and publication status, see the
 [repository manifest](https://github.com/Veronica0206/Gtheory4LLM/blob/main/artifacts/manifest.json)
 and [GitHub releases](https://github.com/Veronica0206/Gtheory4LLM/releases).
 These repository records are excluded from the package archive; this source
 version does not assert that a corresponding release has been published.
 <!-- release-identity:end -->
+
+This version retains the formula interface and historical
+release evidence while adding the capabilities below. No numerical acceptance
+threshold was loosened; where an optimizer path changed, the change is named.
+
+## Reproduction and release review
+
+- Installed tests run their long comparisons only when `NOT_CRAN=true`, which
+  `scripts/run_validation.py` and the no-long-double CI job set; a check
+  without it, as on CRAN's ten-minute check farm, still runs every file and
+  every feature at small size and announces each skipped comparison with a
+  `SKIP:` line (`tests/README.md`). The first upload of this version was
+  refused by CRAN's pre-test for its check time alone, 15 minutes on the
+  Windows machine with both check logs clean.
+- The compiled selected inverse protects both `dim` attribute lookups in
+  `gt_selected_contractions()` and reads the design width before
+  unprotecting, closing the one unprotected-variable report rchk gave on the
+  first archive; checks and messages are unchanged.
+- `tests/package-bootstrap.R` keeps its forked two-core comparison off under
+  valgrind, whose `__libc_freeres` at a forked child's exit rewinds the script
+  offset the child shares with the parent.
+- Observation identities now preserve exact numeric design identifiers,
+  independently of number-display settings. Format 2 treats integer/double
+  storage as equivalent and factor/character labels as equivalent. Older
+  format-1 digests require retained observations or a refit; they cannot
+  recover numeric precision that was lost by formatting.
+- Workflow inventory ignores comment-only lines before determining mapping
+  boundaries, so valid YAML comments cannot hide later required checks.
+- The optional sparse nominal analytic gradient now forms curvature-vector
+  products directly from stable diagonal and off-diagonal entries. This
+  preserves tail contributions when a category probability rounds to one;
+  the default finite-difference route and acceptance rules are unchanged.
+- Release-policy checks now include the exact-archive macOS and Windows jobs,
+  expand supported inline matrices, and refuse unsupported matrix forms
+  instead of silently omitting required checks.
+- Object bootstrap resampling now verifies that supplied data contain the
+  original modeled values, identifiers and row order. Fits retain a versioned
+  SHA-256 signature when data retention is disabled. Supplied refit controls
+  must preserve the original fixed covariance matrices, and results record
+  the effective controls, jackknife setting and seed policy.
+- Help distinguishes default delta-method intervals from explicit bootstrap
+  intervals, and dates the macOS/Linux full-data reproduction to its checked
+  candidate rather than transferring it to later archive bytes.
+
+- An installed native-data workflow defines the two scoped joint examples from
+  their frozen public-data requests, with explicit fitting controls, output
+  tables, refusal handling and numerical comparison tolerances. Sourcing the
+  script defines its functions; full-data fitting is an explicit long-running
+  action. Its small synthetic mode checks the same reporting contract.
+- Reproducibility guidance distinguishes exact inputs and settings from
+  floating-point equality. Cross-platform comparisons retain acceptance and
+  uncertainty decisions and compare unrounded quantities to declared tolerances.
+- The introduction and help state the scope of the two joint examples and
+  when intervals are unavailable or conditional on held boundary sources. First-order Laplace approximation and
+  near-boundary/weak-signal statistical limitations remain unchanged.
+
+## Engines
+
+- Public dense/sparse selection for binary, ordinal, nominal and joint
+  categorical Laplace fits, `gt_control(discrete = list(engine = "sparse"))`,
+  including eligible equal fixed-call effects. Both engines calculate the same
+  first-order Laplace objective under the same acceptance rules. Preflight
+  applies the selected engine's memory budget; the default row,
+  random-dimension and parameter limits remain in force.
+- The sparse working-memory guard judges a declared `max_sparse_bytes` against
+  the design's structural pattern instead of a dense square. The complete-fill
+  bound is kept while it fits the budget; otherwise the exact count of the
+  conditional Hessian's structural nonzeros, from the observed pairs of group
+  levels, refuses before any pattern is built, or the structural pattern (every
+  factor entry nonzero, every latent dimension of an observation coupled) is
+  factorized once and the counted Hessian and factor entries give the
+  estimate. The counted fill is a planning estimate with the multiplier as
+  allowance, not a bound: the fit recomputes its own fill-reducing ordering.
+  The old bound made the bundled joint native panels infeasible at their
+  declared 8 GiB budget (dense squares of 32 and 73 GiB); the structural
+  estimate reports what the design needs, which the joint 21,600-row panels
+  still place above the 512 MiB default. Preflight records
+  the method and the counts. A feasible factorization establishes neither
+  acceptance nor approximation accuracy at that size.
+- An opt-in analytic Laplace gradient for sparse fits.
+  - `gradient = "analytic"` in the discrete control gives sparse L-BFGS-B fits
+    the analytic gradient of the first-order Laplace objective in place of
+    the finite-difference gradient inside every attempt;
+    `"finite_difference"` stays the default and leaves fits unchanged. The
+    gradient reuses the objective's record at the same point, and a refused
+    gradient ends its attempt with no finite-difference fallback. The
+    stationarity check, restart stability and every other acceptance rule are
+    unchanged. Natural Cholesky, log-Cholesky and fixed covariances are
+    supported; direct and exchangeable variances are refused at fit start,
+    because their derivative at an exact zero is not available. The fit records
+    the route's ledger and the analytic gradient at the selected point beside
+    the stationarity check's score, and `gt_preflight()` reports the route's
+    coordinates and compiled caps. On the characterization panels the two
+    routes reach the same accepted points with between six and seventeen
+    times fewer objective evaluations.
+  - With `check_hessian = TRUE` on the analytic route, observed information is
+    formed from central differences of the analytic gradient, `4p` gradients,
+    instead of second differences of the objective, about `4p^2` evaluations.
+    The asymmetry of the difference matrix is checked against
+    `hessian_tolerance` before it is symmetrized; the step-discrepancy,
+    eigenvalue and inverse checks, the acceptance refusal and the boundary rule
+    are those of the other method, and a refused gradient makes information unavailable without
+    falling back. On the information reference panels the two methods agree
+    within 2e-7 at the same parameters on macOS and Linux. `fit$uncertainty`
+    names the method.
+  - The gradient at a fixed point (`R/discrete_gradient.R`) comes from the
+    compiled selected inverse, per-observation local contractions, the
+    response third derivatives and one adjoint solve, in stored coordinates,
+    for natural Cholesky, log-Cholesky, variance, exchangeable and fixed
+    covariance coordinates, refusing at an exact zero of a square-root
+    coordinate. Its selected inverse runs on the structural derivative
+    envelope (`R/discrete_sparse_envelope.R`): the numeric conditional Hessian
+    overlaid on the design's all-ones pattern with explicit zeros kept,
+    checked against the production factor's log determinant and probes.
+    Checked against finite differences of the objective on thirteen fixtures
+    with negative controls.
+  - Third derivatives of the discrete response loss and the partials of loss,
+    score and curvature in stored ordinal threshold coordinates
+    (`.gt_d_ordinal_interval(third = TRUE)`, `.gt_d_response_third()`) are
+    computed in the same regime as the curvature: closed forms, the paired
+    form on crossing intervals, rescaled before multiplication so that wide
+    intervals admitted by explicit threshold-gap overrides do not overflow,
+    the 16-node rule's third moment on narrow probit intervals, and a
+    tilted-exponential quadrature on same-side probit tails where the closed
+    cumulant cancels. Binary blocks take the one-cut interval route; a clipped
+    curvature refuses. Checked against 160-digit references on 108 fixed
+    intervals, with installed regressions for the finite-zero and nonfinite
+    failures, mirrored intervals and branch transitions. The existing
+    probability, score and curvature outputs are unchanged.
+  - The package now contains compiled code: a selected inverse of the sparse
+    conditional Hessian's Cholesky factor (`src/gt_selected_inverse.c`,
+    registered `.Call` entry points wrapped by `R/selected_inverse.R`), giving
+    the inverse's entries on the factor's pattern, original-coordinate queries
+    and traces, and per-observation local contractions, accumulated in long
+    double where the platform has it. An entry outside the factor's pattern is
+    refused, never read as zero, and every declared cap refuses by name.
+- Sparse conditional solves use a bounded derivative check when rounded
+  function values block a full Newton step. Outside the small plateau window,
+  the candidate must already meet the final score tolerance; final score,
+  solve, factor and outer-fit acceptance requirements are unchanged.
+- The sparse evaluator retries an evaluation whose cold conditional-mode solve
+  ends as a classified convergence failure, once, from the fit's last valid
+  mode, under unchanged tolerances, budgets and validity checks. A cold solve
+  that failed a solve- or factor-validity invariant is never retried, and a
+  retry that fails one is the recorded outcome. Rescued evaluations are marked
+  and counted in the fit's evaluation record.
+- Within an L-BFGS-B attempt, the sparse evaluator starts conditional solves
+  from the attempt's centre mode. The fit supplies the finite-difference
+  gradient itself, written out from `optim()`'s own rule so the optimizer's
+  path is unchanged, and names each evaluation's role: function evaluations
+  start from the centre mode and become the new centre, and every probe of one
+  gradient starts from the mode at the point it differentiates. The
+  conditional objective is strictly concave in the random effects, so a start
+  changes the path to the mode and never the mode: on the frozen calibration
+  points and the 21,600-row synthetic panel, warm and cold objectives agree
+  within 4.4e-9 at the coarse tolerance and 1.9e-10 at the validation
+  tolerance, and at the native 21,600-row panel's starting values within
+  1.5e-7 (coarse) and 3.6e-12 (validation), while an evaluation needs about
+  three Newton steps instead of seven or eight. Every attempt begins with a
+  cold solve; the final checks, the stationarity probes, the information step
+  and every `nlminb` evaluation remain cold solves from zero modes. A warm
+  solve that stops short of the mode is replaced by the cold solve, which keeps
+  the retry from the last valid mode. The evaluation record counts
+  `warm_started` and `cold_fallbacks`. The sparse mode solver no longer
+  computes the factor's fill counts on every Newton step; `.gt_d_sparse_factor()`
+  computes them only when asked, which the diagnostics, tests and profile
+  study still do.
+- Sparse nominal fits no longer stop when rounding lifts a row of contrast
+  probabilities a few dozen ulps above one, which happens where the reference
+  category's probability is near zero. The sparse Hessian guard allowed 16
+  ulps and stopped the evaluation while the dense assembly accepted the same
+  rows; it now allows `sqrt(.Machine$double.eps)` and still refuses inputs that
+  are not probabilities.
+- Ordinal interval probabilities, scores and curvature retain small tail
+  contributions and use a bounded, blocked normal-density quadrature for narrow
+  probit intervals. Nominal losses, scores and both backends' curvature retain
+  the complement of a dominant category. Binary logit losses, scores and
+  curvature retain representable probabilities in the tails. These arithmetic
+  repairs leave the first-order Laplace criterion and numerical acceptance
+  tolerances unchanged; on a flat ridge an optimizer may stop at a slightly
+  different accepted point.
+- The exact Gaussian engine recovers once, after an ordinary attempt of a
+  multivariate model with an unstructured covariance is refused while an
+  attempt remains in the budget, from a bounded L-BFGS-B search on the
+  square-root form of the same deviance: stratum covariance roots are QR
+  factors of the stacked weighted source factors and the cross-products enter
+  through roots taken from the contrast rows, so nearly singular strata are
+  evaluated without forming and inverting their covariance. The search starts
+  from the declared original coordinates, never from the refused endpoint, and
+  its endpoint's covariance components seed the next ordinary attempt, through
+  the same path as a user-supplied `start` so that the parameter scales are
+  recomputed, only when the search converged, lies within the bounds, and the
+  independent deviance reproduces its value within 1e-5. It consumes an existing attempt, adds none, and decides nothing;
+  `gt_control(gaussian = list(initialization = "none"))` disables it, and
+  `gt_diagnostics(fit)$initialization` records the outcome. An accepted
+  primary attempt is identical under both settings. Continuation restarts now
+  perturb the best attempt whose likelihood was independently reconstructed, or
+  the original start when there is none; a result whose native objective the
+  independent evaluation contradicted never seeds a restart, and the attempt
+  table records this in `retry_anchor_eligible` and `retry_anchor_attempt`.
+  The six-flag
+  mental-health panel, whose default start led into a region where the
+  algebraic objective was invalid, is what this repairs.
+- The lme4 engine's restart check also requires the restart itself to
+  complete with optimizer code 0 and no lme4 convergence warning; agreement
+  with an incomplete or warned restart no longer counts as reproduction. The
+  stability record names the restart's completion and warnings.
+- An explicit observed-row univariate Gaussian route through lme4, with an
+  independent dense ML/REML likelihood cross-check, covariance-kernel
+  identification and row/memory guards. No missing cells are filled.
+  `gt_dstudy(projection = "balanced")` projects to a separately declared
+  complete allocation; reliability of the incomplete allocation and joint
+  incomplete Gaussian fitting remain unsupported.
+
+## Outcomes and targets
+
+- Nominal (unordered categorical) outcomes have latent G and Phi.
+  `gt_reliability()` and `gt_dstudy()` report the mean of the generalized
+  eigenvalues of the universe covariance relative to universe plus error on
+  the K - 1 category contrasts, with `Erho2_min`, `Erho2_max`, `Phi_min` and
+  `Phi_max` giving their range and `latent_dimensions` the contrast count;
+  the residual is `(pi^2/6)(I + 11')`, so two categories give the binary logit
+  coefficient. Generalized eigenvalues are invariant to any change of the
+  contrast basis, so the coefficients do not depend on the reference category;
+  on a synthetic panel fitted under three references they agree to the
+  optimizer's tolerance while a trace ratio moves by 0.005. The delta-method
+  interval of the mean uses the observed information and matches a
+  finite-difference gradient. A diagonal covariance on the contrasts is a
+  different model for each reference, so its coefficient is refused, as is a
+  weighted composite with a nominal outcome. Preflight identifies the
+  supported nominal latent coefficients, and nominal D-studies use a symmetric
+  eigenproblem and preserve unavailable rows at unresolved allocations.
+- `covariance = "exchangeable"` for discrete fits with a nominal outcome:
+  each source gives every category its own random utility with one variance,
+  `sigma^2 (I + 11')` on the contrasts, one parameter per source and outcome
+  instead of K(K - 1)/2, in exact-zero-capable variance coordinates; binary and
+  ordinal outcomes in the same fit keep one variance each, and outcomes are
+  independent within a source. Both engines, the stationarity check, the
+  observed information, preflight and the Laplace check support it.
+- Joint unstructured discrete fits default to Cholesky coordinates: the
+  entries of each source's lower-triangular factor, with a nonnegative
+  diagonal that can reach zero. Log-Cholesky coordinates can only approach a
+  singular source matrix, and near one the other directions become
+  ill-conditioned and the optimizer stalls short of stationarity; joint fits of
+  the bundled panels whose evaluator and prompt covariances are singular were
+  refused that way. A zero factor diagonal is a natural boundary, recorded with
+  the zero-variance parameters, not an artificial bound contact. The
+  stationarity check, restart comparison and boundary-interval policy already
+  work on covariance matrices and are unchanged. `"log_cholesky"` remains
+  available; the paths of joint unstructured fits under `"auto"` change.
+  The characterization case `discrete_categorical`, one three-category nominal
+  outcome, now reaches its rater covariance's singular boundary: -2 log
+  likelihood falls by 1.0e-5, no variance moves by more than 0.14%, and rater
+  joins item among the boundary sources. Its stored baseline was recaptured
+  for that case only.
+- Shared categorical simulation preserves fitted links, thresholds, nominal
+  reference contrasts, joint covariance and eligible fixed-call layouts.
+  `gt_categorical_target()` separately defines observed-score,
+  relabeling-invariant category-vector and plurality-decision targets.
+  Decision diversity accompanies agreement, and Monte Carlo errors describe
+  integration uncertainty at fixed model parameters. Categorical shared-call
+  refusals point to this repeated-panel target API.
+
+## Uncertainty
+
+- Optional discrete observed information includes nuisance intercepts or
+  thresholds and covariance parameters. Component uncertainty and latent
+  coefficient intervals require acceptance, stable numerical differentiation
+  and positive definite information.
+  Unavailable results retain their reason; intervals inherit Laplace error.
+  The two central-difference Hessians need `2 * (1 + 2 * p^2)` marginal
+  likelihood evaluations for `p` stored parameters, all from cold conditional
+  modes, so information can cost much more than point estimation.
+- A source covariance on or near its boundary (smallest eigenvalue below
+  `1e-6`, the fit's rule) no longer makes discrete observed information
+  unavailable. Such a source has no ordinary Wald error: its stored
+  coordinates sit on or within a difference step of their natural bound, and
+  along a zero factor column the covariance moves only to second order. It is
+  held fixed at its fitted covariance and the information is inverted over the
+  remaining coordinates, nuisance ones included, which is the Gaussian
+  engine's interior-block estimand. `fit$uncertainty` records
+  `restricted_to_interior`, `fixed_components`, `fixed_component_kinds`
+  (`"zero"` or `"singular_nonzero"`) and `information_coordinates`; the held
+  source has no standard error, and reliability tables, prints and reports name
+  the conditioning. Information is unavailable when every estimated source is
+  on its boundary. Fits without a boundary source are unchanged. Held at zero,
+  the information equals that of the model without the source at the same
+  parameters; at a zero and at a rank-one source the two Hessian methods agree
+  within 5e-7 at the same parameters. The 2026-10-23 recovery campaign
+  predates this rule and counted such fits as having no interval, so the
+  coverage of conditional discrete intervals has not been assessed.
+- Interval guidance separates true from estimated boundaries, conditional
+  coverage from all-attempt availability, and covering-interval yield from
+  both. Small-panel Wald intervals can be overly conservative, and neither
+  conditioning nor withholding at an estimated boundary ensures coverage at a
+  true one. Available-only summaries are not a calibration guarantee.
+- `gt_bootstrap()` is an object bootstrap for any accepted fit whose objects
+  share one instrumentation layout, without declared batches. Objects are drawn
+  with replacement, each with its complete
+  instrumentation panel, and an object drawn twice enters as two objects. Every
+  resample is refitted under the fit's design, families, estimator, resolved
+  covariance structures and controls, and must pass the same numerical
+  acceptance; refused and failed refits are recorded with their reasons and
+  never counted. `gt_reliability()` and `gt_dstudy()` take percentile or BCa
+  intervals from it (`bootstrap =`, `interval_type =`), with the fit's own
+  point estimates, and `summary()` gives intervals for every source covariance
+  entry. BCa uses optional leave-one-object-out refits. An interval needs at
+  least 50 finite replicate values, and an endpoint beyond the replicates'
+  support is unavailable. Each attempt draws from its own seed, so the
+  replicates do not depend on `cores` or on the attempt budget; discrete refits
+  start at the original estimates, except that a boundary source starts from
+  the original starting values. The intervals describe object sampling
+  conditional on the observed instrumentation levels, not the sampling of the
+  facet levels. In a frozen Gaussian pilot of 24 items with three or six
+  raters, 200 REML panels per setting, percentile intervals covered the
+  population coefficients in 92.0–94.0% of panels for Erho2 and 89.5–92.5%
+  for Phi, BCa intervals in 89.1–93.8% of the panels where they were
+  available (85–99%), and delta-method intervals in 95.0–97.0%
+  (`validation-studies/bootstrap-coverage`); coverage
+  for other designs and for discrete fits is unassessed. Tests compare
+  replicates with direct fits of independently built resamples and intervals
+  with closed-form coefficients and a hand-computed BCa, and check determinism
+  across cores and budgets and the refusal, error and guard paths.
+- `gt_bootstrap()` refits labeled binary outcomes from the fit's retained data.
+  The retained frame holds them as 0/1 codes, which refits read as the labels
+  "0" and "1"; the codes are returned to the recorded labels in their recorded
+  order first, so labeled, reversed-level and mixed binary/ordinal fits no
+  longer need `data =`.
+- `gt_bootstrap()` refuses a fit whose objects do not share one
+  instrumentation layout: the same facet-level combinations, as often, with the
+  same outcomes observed. In such a panel, for example an observed-row lme4
+  fit with an evaluator who rated one item only, a resample that omitted that
+  item lost the evaluator, although the intervals are stated to hold the
+  observed levels fixed. Objects that share one partial layout are still
+  bootstrapped.
+- The bootstrap's attempt and leave-one-out records give the retry seed each
+  refit used. An explicit Gaussian `retry_seed`, in the fit's controls or in
+  `control =`, is used by every refit and is now recorded, instead of an
+  unused seed from the stream.
+- `gt_report()` takes `bootstrap =` and accepts reliability and D-study tables
+  with object-bootstrap intervals, recalculating them with that bootstrap after
+  checking that it belongs to the fit. Edited tables, unrelated bootstraps and
+  bootstrap tables without their bootstrap are still refused, and the report
+  keeps only the bootstrap's aggregate counts.
+
+## Planning
+
+- `gt_plan()` can screen the categorical targets over a bounded allocation
+  grid using declared costs, and works on fits with nominal outcomes: it built
+  one weight per outcome while the covariance matrices are indexed by latent
+  dimension, so a three-category nominal outcome made every plan fail with
+  non-conformable arguments; weights now follow the fit's latent dimensions,
+  a nominal outcome is screened and costed on its mean generalized-eigenvalue
+  coefficient, and its scalar universe and error variances and source
+  contributions are `NA`, with `provenance$decomposition` saying why.
+- Binary/ordinal pilot precision planning refits small complete pilots for
+  latent intervals. A distinct categorical point-estimator route includes
+  nominal and fixed-call pilots, with acceptance/availability rates,
+  conditional bias and RMSE, and separately recorded reference and inner
+  integration errors. It provides no parameter intervals or interval-width
+  criterion. Near weak signals, selection of available targets can bias both;
+  interpret them with all-attempt availability and never replace failed
+  targets with new seeds.
+- `gt_simulate()` and the categorical pilots refuse covariance overrides that
+  break an exchangeable fit's structure: a nominal block must be
+  `sigma^2 (I + 11')` and outcomes stay independent within a source; unequal
+  diagonals, equal diagonals without the off-diagonal term, and covariance
+  across outcomes were previously accepted and simulated under the fit's
+  `"exchangeable"` label. Simulated score and category-vector noise use
+  nonnegative variance sums instead of subtracting nearly equal moments, and
+  item summaries align shuffled groups of unequal sizes and reject invalid
+  group identifiers.
+
+## Numerical acceptance and optimizer controls
+
+- The dense conditional-mode search accepts a full Newton step that passes the
+  bounded roundoff check the sparse search already uses. Near the mode a Newton
+  step's decrease can fall below the objective's rounding, so whether it passed
+  the Armijo test depended on the last bits of the objective, which differ
+  between BLAS builds. A step that failed was halved repeatedly, and the solve
+  could stop at its 60-step budget just short of the final tolerance, an
+  unusable evaluation whose penalty then entered the outer finite-difference
+  gradient (#59). On the equivalence study's C13 fit with macOS's reference
+  BLAS, 200 evaluations were unusable and the optimizer stopped with a
+  line-search failure; with the check, none are, and the dense fit agrees with
+  the sparse one to 4e-13. The final score tolerance, the step budget, and the
+  solve-validity, factor, stationarity and stability checks are unchanged, and
+  dense solves report how many steps the check accepted. How the outer gradient
+  treats a genuinely unusable evaluation is unchanged and remains open in #59.
+- `boundary_escape = "projected"` in the discrete control lets an
+  analytic-route fit leave a singular source covariance that its gradient steps
+  cannot leave. In natural Cholesky coordinates the derivative along an exact
+  zero factor column vanishes, so the analytic route's optimizer stays on such a
+  boundary even when the covariance-direction score says that adding variance in
+  the missing direction improves the fit, and the stationarity check then
+  refuses the point; the finite-difference route's one-sided difference at the
+  bound can move off it.
+  After each completed tight attempt, every singular source whose projected
+  score points inward has its covariance moved by a projected step that stays
+  positive semidefinite, with the step length chosen by the objective, and
+  the tight attempt is rerun from there, at most three times, each rerun kept
+  as an attempt. The default `"none"` leaves fits unchanged, a source
+  legitimately at zero is left alone, and acceptance is unchanged. On a joint
+  panel fitted from a start with an exact zero column the analytic route is
+  refused without the step and accepted with it at the reference optimum.
+- A coarse L-BFGS-B attempt whose first step collapses is rerun at the
+  per-row scale. Every discrete coordinate has two finite bounds, so
+  L-BFGS-B's first trial point is the start minus the raw gradient, a sum over
+  rows: on the 21,600-row drug-review panel the default ordinal fits of
+  efficacy, safety and burden put the item variance near 4,000, every
+  conditional solve there failed, and the primary attempt stopped at its start
+  after three evaluations, so the fits were refused. A coarse attempt that ends
+  where it began after an invalid evaluation is now run again from the same
+  start at a uniform parameter scale of `1/sqrt(rows)`, which makes the first
+  step the per-row gradient; the collapsed run is kept in the attempt's
+  `first_step_rescue` record. Attempts that move, attempts that ended in an
+  optimizer exception, and attempts whose result is unusable are never rerun,
+  so a failed attempt stays visible and no other path changes. Tight attempts
+  and `nlminb` are not scaled.
+- Discrete L-BFGS-B fits offer explicit `optimizer_scaling = "start"` for
+  per-attempt coordinate preconditioning. Every metric is recorded; original
+  finite-difference steps and independent acceptance checks are unchanged.
+  The default optimizer paths remain unchanged.
+- Discrete fits accept predeclared named `parameter_bounds` overrides for
+  artificial optimizer coordinates. Fitting, preflight and saved-fit Laplace
+  checks share the domain validation; natural zero boundaries, default domains
+  and all acceptance thresholds remain unchanged. Requested and effective
+  domains are recorded, and artificial-bound contact still refuses acceptance.
+  Alternative starts remain inside narrowly declared domains; ordinary domains
+  retain their existing start coordinates.
+- Saved Laplace diagnostics use the fit's recorded covariance coordinates
+  rather than a newer default, and `gt_laplace_check()` reads a fit's retained
+  responses as the engine's encoding: a binary outcome fitted with labels other
+  than `"0"`/`"1"` is retained as 0/1 integers, and the diagnostic refused
+  those encodings as new data. Data supplied through `data =` is still
+  validated as new data.
+- Help defines the existing covariance-based restart comparison, distinguishes
+  zero Cholesky pivots from zero marginal variances, and states when preflight
+  skips resolved-domain checks after an earlier refusal.
+
+## Interface, documentation and tooling
+
+- `gt_example(coding = "numeric")` names the coding that returns the category
+  codes as numbers with Gaussian working-score families. `coding = "manuscript"`
+  still returns the same tables, with a deprecation warning; the bundled data
+  files are unchanged.
+
+- Formula reconstruction preserves unusual column names. Formula updates
+  refuse declarations whose explicit nesting or source-free facets would be
+  lost; ordinary argument updates retain the design.
+- `gt_reliability()` and `gt_dstudy()` without a projection on an observed-row
+  Gaussian fit name `gt_dstudy(projection = "balanced")` in their refusal. The
+  shipped example scripts and help examples read acceptance and attempt
+  records through `gt_diagnostics()` rather than fit fields.
+- Help and guides no longer say that no scalar nominal coefficient exists, the
+  latent-scale guidance names nominal outcomes, and help clarifies stored
+  information coordinates, quadratic information cost, and the distinction
+  between missing cells and partially observed outcome vectors. The retained
+  profiling harness's README says to create the lock's parent directory when
+  the harness is copied outside the checkout.
+- Validation summaries, package checks, artifact checks and public-content
+  audits refuse reused evidence destinations; the manual builder protects
+  both the existing PDF and prior build logs. New regressions ship with the
+  installed package, including a nominal fit with estimated exchangeable
+  covariance and independent coefficient checks, the ordinal and nominal tail
+  contracts, the categorical-target moment contract, the two-stage sparse
+  memory estimate and the square-root recovery; every test file is listed in
+  `tests/README.md`.
+
+Focused reference and refusal tests accompany these routes. This is not a
+released or fully qualified 1.0 package: full-panel solver qualification,
+approximation assessment, recovery and coverage studies, and final
+cross-platform archive validation remain separate gates. Earlier version
+records below apply only to their recorded source and archive identities.
+
+# Gtheory4LLM 0.6.1 — Corrections
+
+Four corrections to the 0.6.0 Model Interface release, found in an independent
+review. The numerical engines, the acceptance tolerances and every estimate
+of an accepted fit are unchanged.
+
+- The lme4 engine's restart check now also requires the restart itself to
+  complete with optimizer code 0 and no lme4 convergence warning; agreement
+  with an incomplete or warned restart no longer counts as reproduction. The
+  stability record names the restart's completion and warnings.
+- `gt_laplace_check()` reads a fit's retained responses as the engine's
+  encoding. A binary outcome fitted with labels other than `"0"`/`"1"` is
+  retained as 0/1 integers, and the diagnostic refused those encodings as if
+  they were new data; data supplied through `data =` is still validated.
+- Discrete solutions selected from an alternative start keep their parameter
+  names, so a warm-start refit from `fit$parameters` is accepted.
+- `gt_laplace_check()` estimates its dense reconstruction and integration
+  workspace and refuses, before allocating, a comparison whose estimate
+  exceeds the discrete `max_dense_bytes` budget; the estimate is recorded as
+  `resources`.
+
+# Gtheory4LLM 0.6.0 — Model Interface
+
+
+
+This version gives the interface the conventions of other R model objects. The published 0.5.0 archive, its numerical engines, acceptance rules
+and every estimate are unchanged.
+
+- The introductory workflow and README now lead with an explicit measurement
+  object and model formula, while planning examples explain when a design
+  declaration is required. Preflight dimension and factorial-strata fields are
+  documented, and planning, pilot-planning and reliability-plot help pages have
+  small self-contained runnable examples.
+- `gt_fit()` and `gt_preflight()` accept a two-sided model formula in place of
+  the outcome names and the design: `gt_fit(score ~ item * rater, data)` or
+  `gt_fit(cbind(efficacy, safety) ~ item + rater, data)`, with the data frame
+  before or after the formula and a family in the third position as `glm()`
+  users expect, or under its own name as `formula =`. The object of
+  measurement is named by `measured =`, or else is the first variable on the
+  right-hand side, and every print of the fit or its design says which; the
+  other variables are the facets. The resolved design is the one `gt_design()`
+  builds, recorded with its formula in `fit$design$formula`. The source grammar
+  gains `/`, so `question / item_code` declares `question + question:item_code`.
+  Replicates, batches and the automatic nesting selectors still need
+  `gt_design()`.
+- `formula(fit)` returns the model formula of any fit, also one declared with
+  `gt_design()`, and `update(fit, . ~ . + item:rater)` refits it from the
+  recorded call with the object of measurement carried along; the recorded
+  `fit$call` names each argument whichever order it was given in.
+- Every fit has the class vector `c("gt_gaussian_fit", "gt_fit")` or
+  `c("gt_discrete_fit", "gt_fit")`. The Gaussian engine's internal class label
+  and the discrete engine's bare `"list"` no longer appear in `class(fit)`.
+- `summary(fit)` carries a Gaussian fit's observed-score reliability at the
+  fitted facet counts, or the reason none is reported, and prints it after the
+  source variances. `deviance(fit)` returns the fitted objective for every fit,
+  including one that failed numerical acceptance; `logLik()` still refuses one.
+- A second Gaussian engine: `gt_control(gaussian = list(engine = "lme4"))`
+  fits the declared sources as random intercepts with lme4, one outcome at a
+  time and with the call source when a batch is modelled. The fit is accepted
+  only when lme4's optimizer completes without a convergence warning, the
+  package's own stationarity check on lme4's deviance function passes (lme4's
+  Cholesky-scaled gradient statistic over interior parameters, and no inward
+  one-sided derivative at a parameter on its zero bound), a restart reproduces
+  the solution, and the exact balanced deviance evaluated at the estimates
+  agrees with lme4's criterion. It computes no source-variance standard errors,
+  so reliability-coefficient intervals are unavailable on this path. `gt_diagnostics()` now records
+  engine, optimizer and approximation as three separate facts, and exposes the
+  stationarity record and, for the lme4 engine, the likelihood agreement
+  record at its top level.
+- `gt_laplace_check(fit)` compares the first-order Laplace objective of a
+  discrete fit, at its fitted parameters, with a refined numerical estimate of
+  the marginal likelihood: adaptive Gauss-Hermite quadrature up to four
+  random-effect dimensions, defensive-mixture importance sampling otherwise,
+  with the Monte Carlo standard error and effective sample size. The mixture
+  contains 90% Laplace Gaussian and 10% random-effect prior and uses the full
+  mixture density for all weights; the prior component guarantees finite
+  weight moments for the categorical probability likelihoods. Monte Carlo
+  precision remains a finite-sample diagnostic, not an error bound.
+  Limits are applied before anything is allocated, every new solve is
+  verified, an unevaluable point makes the estimate unavailable rather than
+  zero, and each result carries a usability verdict. The comparison estimates
+  a fixed-parameter objective discrepancy, with finite-sample limitations; it
+  does not assess parameter bias or refit the model.
+- The lme4 engine maps boundary flags through the fitted grouping identities,
+  so differing source order and group counts cannot label the wrong variance
+  component as zero. `gt_diagnostics()` exposes a `parameter_map` linking each
+  retained theta and derivative position to its scientific source and lme4
+  parameter identity, including when the engine model is not retained. Existing
+  numeric order, integer boundary positions and acceptance arithmetic are
+  unchanged. The lme4 path returns source covariance estimates; its unavailable
+  quantity is their sampling covariance, not those estimates.
+- `gt_design()`, `gt_family()`, `gt_control()`, `gt_batch()`, `gt_score()` and
+  `gt_example()` results print as short descriptions instead of raw lists, and
+  `gt_pilot_plan()` returns a classed `gt_pilot_plan` with `print()` and
+  `as.data.frame()` methods. The elements of every object are unchanged. Print methods wrap long sentences to the console width
+  (`getOption("width")`), as R's own printing does.
+
+# Gtheory4LLM 0.5.0 — Study Planning
 
 This version adds bounded study-planning tools. Historical release assets and
 the numerical acceptance rules are unchanged.

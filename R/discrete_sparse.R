@@ -1,11 +1,8 @@
-# Private sparse random-design construction.
+# Sparse design, conditional Hessian, and factor operations.
 #
-# This file adds a representation, not a backend. It builds the same random
-# coordinate system the dense implementation builds, in sparse storage, and
-# nothing else: no Hessian assembly, no factorization, no conditional-mode
-# solve, no optimizer involvement, no backend selection, and no public API.
-# Those are separate steps, and keeping them separate is what makes a moved
-# reference value attributable to coordinate construction alone.
+# These helpers implement the dense reference coordinate system in sparse
+# storage. Conditional modes live in discrete_sparse_mode.R; outer estimation,
+# public selection, and numerical acceptance remain in discrete.R.
 #
 # The coordinate convention is the dense one and must stay that way, because
 # the frozen fixed-parameter reference is expressed in it. Rows hold every
@@ -15,6 +12,105 @@
 # sum(nlevels) * q, including for sources whose covariance factor is entirely
 # zero: such a source keeps its columns and contributes no stored entries.
 # Dropping those columns would renumber every coordinate after them.
+
+# Conservative allocation planning before any sparse design is constructed.
+# W includes every possible covariance-factor entry. The Hessian and factor
+# allowance assumes complete fill: a sparse W does not guarantee a sparse
+# Cholesky factor. These are major-array estimates, not measured peak memory.
+.gt_d_sparse_bytes <- function(n, q, random_dimension, sources, multiplier = 2) {
+  n <- as.double(n)
+  q <- as.double(q)
+  dimension <- as.double(random_dimension)
+  entries <- n * q^2 * sources
+  design <- 3 * 16 * entries + 4 * (dimension + 1)
+  hessian <- 2 * 12 * dimension^2
+  predictors <- 4 * 8 * n * q
+  list(total = multiplier * (design + hessian + predictors),
+       random_design = design, conditional_hessian = hessian,
+       predictors = predictors, multiplier = multiplier,
+       scope = paste("Conservative major-array estimate with fully populated source factors",
+         "and complete Hessian/factor fill. Excludes caller data and optimizer state;",
+         "neither observed memory use nor an accuracy or speed guarantee."))
+}
+
+# Exact count of the structural nonzeros of the conditional Hessian's pattern.
+# Two columns of W are coupled only when their groups share an observation, so
+# the pattern holds one q-by-q block for every level of every source (the
+# diagonal blocks) and one for every observed pair of levels of two distinct
+# sources, in both triangles. The observed pairs are counted from the group
+# indices; nothing is allocated beyond those counts, and the result equals the
+# number of nonzeros of the structural pattern that a factorization would see.
+.gt_d_sparse_pattern_entries <- function(groups, n, q) {
+  levels <- as.double(vapply(groups, `[[`, integer(1), "nlevels"))
+  entries <- sum(levels)
+  for (g in seq_along(groups)) for (h in seq_along(groups)) if (g < h) {
+    ig <- as.double(groups[[g]]$index)
+    ih <- as.double(groups[[h]]$index)
+    entries <- entries + 2 * length(unique((ig - 1) * levels[h] + ih))
+  }
+  as.double(q)^2 * entries
+}
+
+# Working-memory estimate for the sparse engine against a declared budget, in
+# two stages, neither of which allocates anything the fit would not.
+#
+# The complete-fill bound of .gt_d_sparse_bytes() is kept when it already fits
+# the budget. Otherwise the exact structural nonzero count of the conditional
+# Hessian decides whether the Hessian alone exceeds the budget; if it does the
+# request is refused before any pattern is built. If it does not, the
+# structural pattern is factorized once: every covariance-factor entry nonzero
+# and every latent dimension of an observation coupled, so its pattern contains
+# the pattern of any conditional Hessian the fit can assemble. The counted
+# fill is a planning estimate, not a bound: the fit recomputes its
+# fill-reducing ordering on the fitted matrix, whose pattern is a subset, and
+# a different ordering can fill slightly more or less than the structural
+# factor did; the planning multiplier is the allowance for that and for the
+# arrays the estimate omits (caller data, optimizer state, the repeated
+# allocation of the finite-difference checks). A feasible factorization
+# establishes neither acceptance nor accuracy.
+.gt_d_sparse_resources <- function(groups, n, q, random_dimension, budget, multiplier = 2) {
+  per_entry <- 12
+  bound <- .gt_d_sparse_bytes(n, q, random_dimension, length(groups), multiplier)
+  bound$method <- "complete_fill_bound"
+  bound$hessian_entries <- NA_real_
+  bound$factor_entries <- NA_real_
+  bound$pattern_entries <- .gt_d_sparse_pattern_entries(groups, n, q)
+  bound$budget <- budget
+  if (!is.numeric(budget) || length(budget) != 1L || is.na(budget) || bound$total <= budget)
+    return(bound)
+  base <- bound$random_design + bound$predictors
+  floor_total <- multiplier * (base + per_entry * bound$pattern_entries)
+  if (floor_total > budget)
+    return(list(total = floor_total, random_design = bound$random_design,
+      conditional_hessian = per_entry * bound$pattern_entries,
+      predictors = bound$predictors, multiplier = multiplier,
+      method = "pattern_exceeds_budget", hessian_entries = bound$pattern_entries,
+      factor_entries = NA_real_, pattern_entries = bound$pattern_entries,
+      budget = budget,
+      scope = paste("Lower bound from the conditional Hessian's structural nonzeros alone,",
+        "counted exactly from the observed group pairs, without any factor fill. No",
+        "pattern was built. Excludes caller data and optimizer state; neither observed",
+        "memory use nor an accuracy or speed guarantee.")))
+  pattern <- .gt_d_sparse_W(groups, rep(list(matrix(1, q, q)), length(groups)), n, q)
+  H <- Matrix::Diagonal(ncol(pattern)) + Matrix::crossprod(pattern)
+  factor <- .gt_d_sparse_factor(H, permute = TRUE, counts = TRUE)
+  hessian_entries <- as.double(factor$hessian_entries)
+  factor_entries <- as.double(factor$factor_entries)
+  list(total = multiplier * (base + per_entry * (hessian_entries + factor_entries)),
+       random_design = bound$random_design,
+       conditional_hessian = per_entry * (hessian_entries + factor_entries),
+       hessian = per_entry * hessian_entries, factor = per_entry * factor_entries,
+       predictors = bound$predictors, multiplier = multiplier,
+       method = "structural_factorization", hessian_entries = hessian_entries,
+       factor_entries = factor_entries, pattern_entries = bound$pattern_entries,
+       budget = budget,
+       scope = paste("Structural estimate: the conditional Hessian's pattern with every factor",
+         "entry nonzero and every latent dimension coupled, factorized once with a",
+         "fill-reducing ordering computed for that pattern. A fitted factor uses its own",
+         "ordering and can fill slightly more or less; the multiplier is the allowance.",
+         "Excludes caller data, optimizer state and repeated finite-difference",
+         "allocations; neither observed memory use nor an accuracy or speed guarantee."))
+}
 
 .gt_d_sparse_validate <- function(groups, factors, n, q) {
   dimensions <- c(n, q)
@@ -103,12 +199,9 @@
 # at a fixed parameter vector. No factorization, no mode solve, no fitting.
 #
 # Binary and ordinal blocks supply per-observation diagonal curvature and are
-# what this assembles. Categorical blocks carry full multinomial curvature
-# including off-diagonal terms, and are refused here rather than approximated
-# or quietly handled: the supported sparse envelope for 0.2 is binary and
-# ordinal, and an explicit refusal is the only way that stays true as this
-# file grows. The loop structure generalizes, so adding categorical later is a
-# change to this function rather than a change to its callers.
+# assembled here. Each nominal block contributes diag(p) - p p' for its K-1
+# contrasts at each observation. Off-diagonal terms are essential even when
+# random-source covariance is diagonal: they belong to the likelihood.
 .gt_d_sparse_hessian <- function(curvature, W, n) {
   if (!is.list(curvature) || !length(curvature))
     .gt_d_stop("Sparse Hessian assembly needs at least one response curvature block.")
@@ -119,30 +212,41 @@
   n <- as.integer(n)
   H <- Matrix::Diagonal(ncol(W))
   for (curv in curvature) {
-    if (is.null(curv$diagonal))
-      .gt_d_stop("The sparse backend supports binary and ordinal curvature only; ",
-                 "categorical blocks carry off-diagonal multinomial curvature and remain ",
-                 "on the dense backend until they are separately qualified.")
     # Checked before as.integer() rather than after. A fractional dimension
     # would be truncated to a neighbouring one, and a negative dimension builds
     # negative row indices, which R reads as exclusion: the assembly then
     # succeeds against a different part of the design and returns a plausible
     # wrong answer rather than failing.
-    if (!is.numeric(curv$dims) || length(curv$dims) != 1L || !is.finite(curv$dims) ||
-        curv$dims < 1 || curv$dims != floor(curv$dims))
-      .gt_d_stop("A diagonal curvature block must name one latent dimension.")
-    if (!is.numeric(curv$diagonal) || length(curv$diagonal) != n ||
-        any(!is.finite(curv$diagonal)))
-      .gt_d_stop("A diagonal curvature block must give one finite value per observation.")
-    dimension <- as.integer(curv$dims)
-    row <- (dimension - 1L) * n + seq_len(n)
-    if (max(row) > nrow(W))
+    if (!is.numeric(curv$dims) || !length(curv$dims) || any(!is.finite(curv$dims)) ||
+        any(curv$dims < 1 | curv$dims != floor(curv$dims)) || anyDuplicated(curv$dims))
+      .gt_d_stop("A curvature block must name distinct positive integer latent dimensions.")
+    dimensions <- as.integer(curv$dims)
+    if (max(dimensions) * n > nrow(W))
       .gt_d_stop("A curvature block names a latent dimension outside the random design.")
-    A <- W[row, , drop = FALSE]
-    # pmax(0, .) matches the dense clamp. Negative curvature would make the
-    # conditional problem non-convex, and the dense implementation already
-    # refuses to propagate it; the sparse path must not differ on that.
-    H <- H + Matrix::crossprod(A, A * pmax(0, curv$diagonal))
+    if (!is.null(curv$diagonal)) {
+      if (length(dimensions) != 1L || !is.numeric(curv$diagonal) ||
+          length(curv$diagonal) != n || any(!is.finite(curv$diagonal)))
+        .gt_d_stop("A diagonal curvature block must give one finite value per observation and one dimension.")
+      A <- W[(dimensions - 1L) * n + seq_len(n), , drop = FALSE]
+      H <- H + Matrix::crossprod(A, A * pmax(0, curv$diagonal))
+    } else {
+      probability <- curv$probability
+      # Current response probabilities use normalized max-shifted weights.
+      # Retain the existing roundoff allowance for historical private curvature
+      # records formed by exp(eta - log denominator); the dense assembly also
+      # accepts those records. This is not a probability renormalization.
+      above_one <- 1 + sqrt(.Machine$double.eps)
+      if (!is.matrix(probability) || !is.numeric(probability) ||
+          !identical(dim(probability), c(n, length(dimensions))) ||
+          any(!is.finite(probability)) || any(probability < 0 | probability > above_one) ||
+          any(rowSums(probability) > above_one))
+        .gt_d_stop("Nominal curvature needs finite contrast probabilities with row sums at most one.")
+      slices <- lapply(dimensions, function(d) W[(d - 1L) * n + seq_len(n), , drop = FALSE])
+      for (a in seq_along(dimensions)) for (b in seq_along(dimensions)) {
+        weight <- if (a == b) .gt_d_nominal_diagonal(curv, a) else -probability[, a] * probability[, b]
+        H <- H + Matrix::crossprod(slices[[a]], slices[[b]] * weight)
+      }
+    }
   }
   # Symmetrized the same way rather than assumed symmetric: the accumulation is
   # symmetric in exact arithmetic and only nearly so in floating point, and the
@@ -162,7 +266,7 @@
 # factor would return a plausible vector in the wrong order. And the log
 # determinant must come from the factor, never from densifying it, because
 # densifying restores exactly the allocation the sparse path exists to avoid.
-.gt_d_sparse_factor <- function(H, permute = TRUE) {
+.gt_d_sparse_factor <- function(H, permute = TRUE, counts = TRUE) {
   if (!methods::is(H, "sparseMatrix"))
     .gt_d_stop("Sparse factorization needs a sparse conditional Hessian.")
   if (nrow(H) != ncol(H)) .gt_d_stop("A conditional Hessian must be square.")
@@ -173,15 +277,20 @@
                      error = function(e) NULL)
   if (is.null(factor))
     .gt_d_stop("The conditional Hessian is not positive definite; it has no Cholesky factor.")
-  structure(list(factor = factor, dimension = as.integer(nrow(H)), permuted = permute,
-                 # Fill is counted on the sparse factor, not a dense copy of it,
-                 # and against the triangle it corresponds to. Comparing a
-                 # triangular factor with a symmetric matrix stored in both
-                 # triangles reports a reduction where there is fill.
-                 factor_entries = as.integer(Matrix::nnzero(methods::as(factor, "CsparseMatrix"))),
-                 hessian_entries = as.integer(Matrix::nnzero(H)),
-                 hessian_triangle_entries =
-                   as.integer(Matrix::nnzero(Matrix::tril(Matrix::forceSymmetric(H))))),
+  # Fill is counted on the sparse factor, not a dense copy of it, and against
+  # the triangle it corresponds to. Comparing a triangular factor with a
+  # symmetric matrix stored in both triangles reports a reduction where there
+  # is fill. The counts are diagnostic: converting the factor and extracting
+  # the triangle cost about a tenth of a Newton step, so the mode solver asks
+  # for them only where they are read, never on every step of a fit.
+  fill <- if (isTRUE(counts)) list(
+    factor_entries = as.integer(Matrix::nnzero(methods::as(factor, "CsparseMatrix"))),
+    hessian_entries = as.integer(Matrix::nnzero(H)),
+    hessian_triangle_entries =
+      as.integer(Matrix::nnzero(Matrix::tril(Matrix::forceSymmetric(H))))) else
+    list(factor_entries = NA_integer_, hessian_entries = NA_integer_,
+         hessian_triangle_entries = NA_integer_)
+  structure(c(list(factor = factor, dimension = as.integer(nrow(H)), permuted = permute), fill),
             class = "gt_discrete_sparse_factor")
 }
 

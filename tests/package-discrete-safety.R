@@ -189,10 +189,10 @@ expect_error(gt_fit(d, c("y", "z"), design, gt_family("binary", "logit"),
     covariance_parameterization = "variance", maxit = 300L, alternative_starts = 2L))),
   "univariate or diagonal")
 # The resolved default must not silently convert that unstructured request:
-# 'auto' selects log-Cholesky coordinates and keeps every covariance parameter.
+# 'auto' selects Cholesky coordinates and keeps every covariance parameter.
 auto_joint <- gt_fit(d, c("y", "z"), design, gt_family("binary", "logit"),
                      covariance = "unstructured", control = control)
-stopifnot(identical(auto_joint$diagnostics$covariance_parameterization, "log_cholesky"),
+stopifnot(identical(auto_joint$diagnostics$covariance_parameterization, "cholesky"),
           identical(auto_joint$diagnostics$covariance_parameterization_requested, "auto"),
           length(auto_joint$diagnostics$starting_parameters) == 5L)
 expect_error(gt_fit(d, "y", design, gt_family("binary"),
@@ -210,10 +210,51 @@ make_local_fit <- function() {
   environment(env$gt_fit) <- env
   env
 }
+
+# A failed coarse optimizer must not be relabeled as a collapsed finite first
+# step and replaced by an apparently clean scaled rerun. First create one
+# invalid inner evaluation, then fail the optimizer; later attempts may still
+# complete, but the original failure must keep the whole fit unaccepted.
+for (failure_kind in c("exception", "unusable_result")) {
+  local <- make_local_fit()
+  local$first_optimizer <- TRUE
+  local$force_invalid <- FALSE
+  honest_laplace <- internal(".gt_d_laplace")
+  local$.gt_d_laplace <- function(parameters, prep, groups, setup, control,
+                                 details = FALSE, ...) {
+    if (local$force_invalid) {
+      local$force_invalid <- FALSE
+      return(list(valid = FALSE, inner_converged = FALSE))
+    }
+    honest_laplace(parameters, prep, groups, setup, control, details = details, ...)
+  }
+  local$.gt_d_optimize <- function(at, objective, lower, upper, optimizer_control,
+                                   label, optimizer = "L-BFGS-B", gradient = NULL) {
+    if (local$first_optimizer) {
+      local$first_optimizer <- FALSE
+      local$force_invalid <- TRUE
+      invisible(objective(at))
+      failed_optimizer <- if (failure_kind == "exception") broken else
+        function(...) list(par = at, value = Inf, convergence = 0L)
+      return(optimize(at, objective, lower, upper, optimizer_control, label, failed_optimizer))
+    }
+    optimize(at, objective, lower, upper, optimizer_control, label, optimizer, gradient)
+  }
+  refused <- suppressWarnings(local$gt_fit(d, "y", design, gt_family("binary", "logit"),
+    control = gt_control(discrete = list(fixed_covariance = list(item = matrix(0.3))))))
+  original <- refused$diagnostics$attempts[[1L]]
+  stopifnot(!refused$numerically_accepted, is.finite(refused$minus2loglik),
+    !original$result_available, !is.null(original$error),
+    is.null(original$first_step_rescue),
+    "validation_computation_failed" %in% refused$diagnostics$acceptance_failures,
+    refused$diagnostics$evaluations$invalid >= 1L)
+  expect_error(gt_reliability(refused, scale = "latent"), "numerically converged")
+}
 local <- make_local_fit()
-local$.gt_d_optimize <- function(at, objective, lower, upper, optimizer_control, label, optimizer = "L-BFGS-B") {
+local$.gt_d_optimize <- function(at, objective, lower, upper, optimizer_control, label, optimizer = "L-BFGS-B",
+                                 gradient = NULL) {
   optimizer <- if (grepl("alternative", label)) broken else stats::optim
-  optimize(at, objective, lower, upper, optimizer_control, label, optimizer)
+  optimize(at, objective, lower, upper, optimizer_control, label, optimizer, gradient = gradient)
 }
 failed_restart <- suppressWarnings(local$gt_fit(d, "y", design,
   gt_family("binary", "logit"), control = control))
@@ -227,9 +268,10 @@ expect_error(gt_reliability(failed_restart, scale = "latent"), "numerically conv
 expect_error(gt_dstudy(failed_restart, data.frame(occasion = 12), scale = "latent"), "numerically converged")
 
 local <- make_local_fit()
-local$.gt_d_optimize <- function(at, objective, lower, upper, optimizer_control, label, optimizer = "L-BFGS-B") {
+local$.gt_d_optimize <- function(at, objective, lower, upper, optimizer_control, label, optimizer = "L-BFGS-B",
+                                 gradient = NULL) {
   optimizer <- if (grepl("tight", label)) broken else stats::optim
-  optimize(at, objective, lower, upper, optimizer_control, label, optimizer)
+  optimize(at, objective, lower, upper, optimizer_control, label, optimizer, gradient = gradient)
 }
 primary_retained <- suppressWarnings(local$gt_fit(d, "y", design,
   gt_family("binary", "logit"), control = control))
@@ -239,9 +281,10 @@ stopifnot(!primary_retained$numerically_accepted, is.finite(primary_retained$min
 # and every tight optimizer attempt fail. Both alternatives are re-evaluated;
 # neither an inspectable estimate nor a tight conditional mode licenses G/Phi.
 local <- make_local_fit()
-local$.gt_d_optimize <- function(at, objective, lower, upper, optimizer_control, label, optimizer = "L-BFGS-B") {
+local$.gt_d_optimize <- function(at, objective, lower, upper, optimizer_control, label, optimizer = "L-BFGS-B",
+                                 gradient = NULL) {
   optimizer <- if (label == "primary" || grepl("tight", label)) broken else stats::optim
-  optimize(at, objective, lower, upper, optimizer_control, label, optimizer)
+  optimize(at, objective, lower, upper, optimizer_control, label, optimizer, gradient = gradient)
 }
 alternative_retained <- suppressWarnings(local$gt_fit(d, "y", design,
   gt_family("binary", "logit"), control = control))
@@ -271,8 +314,9 @@ stopifnot(!failed_diagnostic$numerically_accepted, is.finite(failed_diagnostic$m
 expect_error(gt_reliability(failed_diagnostic, scale = "latent"), "numerically converged")
 
 local <- make_local_fit()
-local$.gt_d_optimize <- function(at, objective, lower, upper, optimizer_control, label, optimizer = "L-BFGS-B")
-  optimize(at, objective, lower, upper, optimizer_control, label, broken)
+local$.gt_d_optimize <- function(at, objective, lower, upper, optimizer_control, label, optimizer = "L-BFGS-B",
+                                 gradient = NULL)
+  optimize(at, objective, lower, upper, optimizer_control, label, broken, gradient = gradient)
 no_fit <- tryCatch(local$gt_fit(d, "y", design, gt_family("binary", "logit"), control = control),
                    error = identity)
 stopifnot(inherits(no_fit, "gt_discrete_numerical_failure"), length(no_fit$attempts) > 0L)
@@ -423,7 +467,8 @@ converged_below_bound <- function(par, fn, method, lower, upper, control)
   list(par = -5.551115e-17, value = fn(0), convergence = 0L, message = NULL)
 snapped <- optimize(c(v = 0.2), quadratic, 0, 10, list(maxit = 20), "noisy",
                     converged_below_bound)
-stopifnot(isTRUE(snapped$result_available), identical(snapped$par, 0),
+stopifnot(isTRUE(snapped$result_available), identical(unname(snapped$par), 0),
+          identical(names(snapped$par), "v"),
           identical(snapped$convergence, 0L), is.null(snapped$attempt$error))
 far_outside <- function(par, fn, method, lower, upper, control)
   list(par = -0.01, value = fn(0), convergence = 0L, message = NULL)

@@ -10,8 +10,8 @@ design <- gt_design("item", c("rater", "run"),
                     random = ~ item + rater + item:rater)
 control <- gt_control(gaussian = list(extra_tries = 2L, retry_seed = 439L))
 fit <- gt_fit(panel, "quality", design, control = control)
-stopifnot(isTRUE(fit$numerically_accepted))
-gt_reliability(fit)$per_trait
+stopifnot(isTRUE(gt_diagnostics(fit)$numerically_accepted))
+subset(as.data.frame(gt_reliability(fit)), kind == "outcome")
 
 ## ----monetary-plan---------------------------------------------------------------------------
 plan <- gt_plan(fit,
@@ -37,7 +37,7 @@ batched$quality <- batched$quality + rnorm(max(call_index), sd = 0.7)[call_index
 batch_design <- gt_design("item", c("rater", "run"),
   random = ~ item + rater + item:rater, batch = gt_batch(6, id = "call_id"))
 batch_fit <- gt_fit(batched, "quality", batch_design, control = control)
-stopifnot(isTRUE(batch_fit$numerically_accepted))
+stopifnot(isTRUE(gt_diagnostics(batch_fit)$numerically_accepted))
 within <- c("1" = 1, "2" = -1)
 between <- c("1" = 1, "7" = -1)
 corpus <- setNames(rep(1 / 24, 24), as.character(1:24))
@@ -58,7 +58,7 @@ precision <- gt_pilot_plan(fit,
   grid = data.frame(n_items = c(16, 24), rater = c(3, 4)),
   target_counts = c(rater = 4, run = 3),
   nsim = 2, seed = 2026, coefficient = "Phi", width_target = 0.25)
-precision$summary
+as.data.frame(precision)
 precision$replicates[, c("design_id", "replicate_id", "status", "accepted",
                          "interval_available", "interval_conditional", "width",
                          "acceptance_failures", "selected_attempt")]

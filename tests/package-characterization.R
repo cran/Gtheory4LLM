@@ -335,14 +335,14 @@ BASELINE <- list(
     Erho2 = c(grade = 0.85914166560527017),
     Phi = c(grade = 0.85013841330763384)),
   discrete_categorical = list(
-    minus2loglik = 200.98073819767097,
-    variances = c("item.topic::b_vs_a" = 1.4145610733496314, "item.topic::c_vs_a" = 1.0764268371450318, 
-      "rater.topic::b_vs_a" = 0.043628750345263048, "rater.topic::c_vs_a" = 0.20238347453536687
+    minus2loglik = 200.98072776883453,
+    variances = c("item.topic::b_vs_a" = 1.4145284445751869, "item.topic::c_vs_a" = 1.0764051330258559, 
+      "rater.topic::b_vs_a" = 0.043565786508633721, "rater.topic::c_vs_a" = 0.20229848909373169
       ),
     numerically_accepted = TRUE,
     optimizer_completed = TRUE,
     acceptance_failures = character(0),
-    boundary_sources = "item",
+    boundary_sources = c("item", "rater"),
     terms = c("item", "rater")),
   discrete_rejected = list(
     minus2loglik = 147.44722690283956,
@@ -514,7 +514,15 @@ local({
 capture <- nzchar(Sys.getenv("GTHEORY_CHARACTERIZATION_CAPTURE"))
 captured <- character()
 platform_refusals <- character()
-for (name in names(cases)) {
+# CRAN's check farm allows a package ten minutes of checking: outside the full
+# run (NOT_CRAN=true, set by the repository's validation gates) and a baseline
+# capture, the six Gaussian cases are compared and the slower discrete cases
+# are announced as skipped.
+full <- identical(Sys.getenv("NOT_CRAN"), "true")
+run <- if (full || capture) names(cases) else grep("^gaussian_", names(cases), value = TRUE)
+if (length(run) < length(cases))
+  cat("SKIP:", paste(setdiff(names(cases), run), collapse = ", "), "(runs with NOT_CRAN=true)\n")
+for (name in run) {
   record <- record_case(cases[[name]]())
   if (capture) {
     captured <- c(captured, deparse_record(name, record))
@@ -530,8 +538,8 @@ if (capture) {
   stop("Characterization baseline changed:\n", paste0("- ", failures, collapse = "\n"),
        "\nIf the change is intended, record why in NEWS.md and regenerate the baseline.")
 } else {
-  compared <- length(cases) - length(platform_refusals)
-  cat("PASS: characterization baseline reproduced for", compared, "of", length(cases), "canonical cases.\n")
+  compared <- length(run) - length(platform_refusals)
+  cat("PASS: characterization baseline reproduced for", compared, "of", length(run), "canonical cases.\n")
   if (length(platform_refusals))
     cat("On this platform the discrete optimizer did not reach a stationary point for",
         paste(platform_refusals, collapse = "; "), "and the engine refused the fit (#59);",

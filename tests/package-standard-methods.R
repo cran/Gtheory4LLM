@@ -42,6 +42,11 @@ expect(isTRUE(attr(value, "REML")), "a REML fit is labelled as restricted")
 expect(identical(attr(value, "likelihood"), "restricted"), "the likelihood kind is labelled")
 expect(identical(attr(value, "nobs"), nrow(panel)), "logLik carries the observation count")
 
+# --- deviance is the retained objective, a plain number -----------------------
+expect(identical(deviance(reml), reml$minus2loglik), "deviance returns the retained objective")
+expect(is.numeric(deviance(ml)) && is.null(attributes(deviance(ml))), "deviance is a plain number")
+near(deviance(ml), -2 * as.numeric(logLik(ml)), "ML deviance is minus twice the log likelihood")
+
 ml_value <- logLik(ml)
 expect(identical(attr(ml_value, "df"), as.integer(ml$n_model_parameters)),
        "an ML fit counts covariance parameters and profiled means")
@@ -83,7 +88,7 @@ expect(!any(names(coef(reml)) %in% names(reml$covariance_components)),
 # a different matrix under a name that promises this one.
 message <- expect_error(vcov(reml), "covariance of coef\\(\\) is not available",
                         "vcov on a Gaussian fit")
-expect(grepl("profiled out of the likelihood", message, fixed = TRUE),
+expect(grepl("no implemented covariance extractor for the profiled outcome means", message, fixed = TRUE),
        "the refusal says why the means have no curvature")
 expect(grepl("gt_component_vcov(fit)", message, fixed = TRUE),
        "the refusal names the function that does have a covariance matrix")
@@ -153,7 +158,7 @@ without <- gt_fit(panel, "y", design,
 expect_error(gt_component_vcov(without), "Hessian diagnostics were disabled",
              "component covariance on a fit without Hessian diagnostics")
 
-# --- Discrete fits have no observed information ------------------------------
+# --- Discrete information is opt-in ------------------------------------------
 set.seed(4)
 discrete_panel <- expand.grid(rater = factor(1:6), item = factor(1:16))
 latent <- rnorm(16, sd = .8)[discrete_panel$item] + rnorm(6, sd = .4)[discrete_panel$rater]
@@ -200,8 +205,8 @@ for (fit in list(binary, ordinal)) {
          "a discrete log likelihood is labelled as a Laplace approximation")
   expect(isFALSE(attr(value, "REML")), "a discrete fit is not restricted")
   expect(identical(nobs(fit), nrow(discrete_panel)), "a discrete fit counts its rows")
-  expect_error(gt_component_vcov(fit), "no observed information",
-               "component covariance on a discrete fit")
+  expect_error(gt_component_vcov(fit), "not requested",
+               "component covariance on a discrete fit without requested information")
   expect_error(vcov(fit), "covariance of coef\\(\\) is not available",
                "vcov on a discrete fit")
 }
