@@ -187,3 +187,64 @@
        log = log, budget = budget, optimizer_runs = used,
        recovery_attempted = recovery_attempted, recovery_record = recovery_record)
 }
+
+# set.seed() clears R's hidden Box-Muller spare, even when selecting another
+# normal generator. Initialize the package stream in the same version of R
+# without exposing the caller's models, data, or cached draw to that reset.
+.gt_fresh_seed <- function(seed, kinds) {
+  path <- tempfile("gt-rng-", fileext = ".rds")
+  on.exit(unlink(path), add = TRUE)
+  program <- paste(
+    "a <- commandArgs(TRUE)",
+    "do.call(RNGkind, as.list(a[-(1:2)]))",
+    "set.seed(as.integer(a[1L]))",
+    "saveRDS(.Random.seed, a[2L], compress = FALSE)", sep = "; ")
+  rscript <- if (.Platform$OS.type == "windows") "Rscript.exe" else "Rscript"
+  args <- c("--vanilla", "--default-packages=NULL", "-e", shQuote(program),
+            as.character(seed), shQuote(path), vapply(kinds, shQuote, character(1)))
+  status <- system2(file.path(R.home("bin"), rscript), args)
+  if (status != 0L) stop("Could not initialize the seeded RNG in Rscript.", call. = FALSE)
+  readRDS(path)
+}
+
+# Return a cleanup function for on.exit(). Nested scopes include seeded
+# Gaussian retries inside a pilot or a bootstrap. Their apparent kind is
+# Inversion, but a caller's Box-Muller spare can still be pending throughout.
+.gt_seed_scope <- local({
+  protecting_spare <- FALSE
+  function(seed) {
+    existed <- exists(".Random.seed", envir = .GlobalEnv, inherits = FALSE)
+    previous <- if (existed) get(".Random.seed", envir = .GlobalEnv, inherits = FALSE)
+    kinds <- RNGkind()
+    outer_protection <- protecting_spare
+    preserve <- outer_protection || identical(kinds[[2L]], "Box-Muller")
+    # The saved seed encodes the generator, normal and sampler kinds, and R
+    # reads them back from it at the next use. RNGkind() warns when it sets the
+    # legacy "Rounding" sampler; a caller who turns warnings into errors would
+    # be left with the package's stream. It is needed only when no seed existed.
+    restore <- function() {
+      protecting_spare <<- outer_protection
+      if (existed) {
+        assign(".Random.seed", previous, envir = .GlobalEnv)
+      } else {
+        suppressWarnings(do.call(RNGkind, as.list(kinds)))
+        if (exists(".Random.seed", envir = .GlobalEnv, inherits = FALSE))
+          rm(".Random.seed", envir = .GlobalEnv)
+      }
+    }
+    started <- FALSE
+    on.exit(if (!started) restore(), add = TRUE)
+    if (preserve) {
+      stream_kinds <- kinds
+      stream_kinds[1:3] <- c("Mersenne-Twister", "Inversion", "Rejection")
+      seeded <- .gt_fresh_seed(seed, stream_kinds)
+      protecting_spare <<- TRUE
+      assign(".Random.seed", seeded, envir = .GlobalEnv)
+    } else {
+      RNGkind("Mersenne-Twister", "Inversion", "Rejection")
+      set.seed(seed)
+    }
+    started <- TRUE
+    restore
+  }
+})

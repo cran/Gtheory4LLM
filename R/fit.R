@@ -188,10 +188,11 @@ gt_fit <- function(data, outcomes, design = NULL, family = gt_family("gaussian")
     result$backend_fit <- .gt_strip_observations(result$backend_fit)
     # The recorded call carries whatever the data argument was. Through
     # do.call(), or with the data written inline, that is the whole data frame,
-    # unused columns included. Nothing reads the call back, so the argument is
-    # replaced by a marker that says what happened rather than a copy.
-    if (is.call(result$call) && "data" %in% names(result$call))
+    # unused columns included. update() requires replacement data for this call.
+    if (is.call(result$call) && "data" %in% names(result$call)) {
       result$call$data <- as.name("<dropped>")
+      result$call <- .gt_detach_call_formulas(result$call)
+    }
   }
   if (!retain[["session"]]) result$session <- NULL
   if (!retain[["model"]]) {
@@ -222,6 +223,20 @@ gt_fit <- function(data, outcomes, design = NULL, family = gt_family("gaussian")
   }
   result$retained <- retain
   result
+}
+
+# An evaluated formula embedded by do.call() can carry the whole data frame in
+# its environment. Keep the formula for update(), including one-sided formulas
+# nested in a recorded gt_design() call, and point it at the global
+# environment, which a saved object stores by reference. It stays a formula:
+# do.call(quote = TRUE) records quote(<formula>), and a bare call inside
+# quote() would reach update() as a call. Ordinary symbols stay unevaluated.
+.gt_detach_call_formulas <- function(expr) {
+  if (inherits(expr, "formula")) environment(expr) <- globalenv()
+  for (i in seq_along(expr)) {
+    if (is.call(expr[[i]])) expr[[i]] <- .gt_detach_call_formulas(expr[[i]])
+  }
+  expr
 }
 
 .gt_strip_observations <- function(object) {
@@ -338,8 +353,10 @@ gt_diagnostics <- function(fit) {
   } else if (length(d$attempts)) {
     for (attempt in d$attempts) {
       reason <- attempt$error
+      # A tight attempt counted as complete under the line-search stall rule
+      # (R/discrete.R) is neither an error nor a rejection.
       if (!is.null(attempt$optimizer_code) && !is.na(attempt$optimizer_code) &&
-          attempt$optimizer_code != 0L)
+          attempt$optimizer_code != 0L && !isTRUE(attempt$line_search_stall$recognized))
         reason <- c(reason, paste("Optimizer status", attempt$optimizer_code),
                     attempt$optimizer_message)
       reason <- unique(reason[!is.na(reason) & nzchar(reason)])

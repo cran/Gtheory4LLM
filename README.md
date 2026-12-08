@@ -7,15 +7,25 @@ evaluation studies. Specify which evaluator, prompt, and
 repeated-run sources matter for your study, fit their variation, and compare
 projected reliability across alternative numbers of evaluators and prompts.
 
-This is a research beta. Passing the package's numerical acceptance checks does
-**not** establish parameter recovery, interval coverage, Laplace approximation
-quality, or a scientifically sufficient number of evaluators. Read
-[docs/LIMITATIONS.md](https://github.com/Veronica0206/Gtheory4LLM/blob/main/docs/LIMITATIONS.md) before quoting a coefficient, and
-[docs/VALIDATION_SCOPE.md](https://github.com/Veronica0206/Gtheory4LLM/blob/main/docs/VALIDATION_SCOPE.md) for what has actually been
-validated.
+Every fit must pass numerical acceptance checks before coefficients are
+computed from it. The checks establish that the optimizer reached a stationary
+solution and confirm it, depending on the engine, by an independent evaluation
+of the likelihood, by restarts, or by both. They
+do not by themselves establish parameter recovery, interval coverage, Laplace
+approximation quality, or a sufficient number of evaluators.
+[docs/VALIDATION_SUMMARY.md](https://github.com/Veronica0206/Gtheory4LLM/blob/main/docs/VALIDATION_SUMMARY.md)
+summarizes what has been validated for each model family, and
+[docs/LIMITATIONS.md](https://github.com/Veronica0206/Gtheory4LLM/blob/main/docs/LIMITATIONS.md)
+lists what the package does not do. `vignette("quick-start", package = "Gtheory4LLM")`
+runs a complete analysis in five steps.
+
+Within the 1.x series, the exported functions, their argument names and
+defaults, and the columns of their `as.data.frame()` results are kept;
+changes add to them. A change that alters a reported value is announced in
+NEWS.md.
 
 <!-- release-identity:start -->
-Source version: **1.0.0**.
+Source version: **1.0.1**.
 For versioned archives, manuals and publication status, see the
 [repository manifest](https://github.com/Veronica0206/Gtheory4LLM/blob/main/artifacts/manifest.json)
 and [GitHub releases](https://github.com/Veronica0206/Gtheory4LLM/releases).
@@ -76,7 +86,7 @@ library(Gtheory4LLM)
 The repository keeps checksummed release files in [`artifacts/`](https://github.com/Veronica0206/Gtheory4LLM/tree/main/artifacts).
 A 0.4.0 bundle, `Gtheory4LLM_0.4.0.tar.gz`, was prepared and tagged but never published; 0.4.1 supersedes it.
 To install this source version, run `R CMD build .`, then
-`R CMD INSTALL Gtheory4LLM_1.0.0.tar.gz`, the archive it creates.
+`R CMD INSTALL Gtheory4LLM_1.0.1.tar.gz`, the archive it creates.
 For the exact checked release archive, use the versioned GitHub release and
 verify its accompanying manifest. Building the vignette
 needs knitr, rmarkdown, and pandoc; using the installed package does not.

@@ -1,13 +1,133 @@
-# Gtheory4LLM 1.0.0
+# Gtheory4LLM 1.0.1
 
 <!-- release-identity:start -->
-Source version: **1.0.0**.
+Source version: **1.0.1**.
 For versioned archives, manuals and publication status, see the
 [repository manifest](https://github.com/Veronica0206/Gtheory4LLM/blob/main/artifacts/manifest.json)
 and [GitHub releases](https://github.com/Veronica0206/Gtheory4LLM/releases).
 These repository records are excluded from the package archive; this source
 version does not assert that a corresponding release has been published.
 <!-- release-identity:end -->
+
+This maintenance version corrects the two additional issues CRAN reported for
+1.0.0, on Linux arm64 and under valgrind. One rule of the discrete engine
+changes, namely what counts as a completed optimizer attempt. The bootstrap of
+a discrete fit now writes its warm start in the covariance coordinates of the
+refit controls. The likelihoods and numerical tolerances are the same as in
+1.0.0.
+
+## Discrete optimizer completion
+
+- A tight L-BFGS-B attempt whose line search ends where the attempt began
+  (status 52, `ABNORMAL_TERMINATION_IN_LNSRCH`) now counts as complete when
+  the optimizer reports that termination and evaluates a trial beyond the
+  starting point, every evaluation was usable, and no objective value
+  the optimizer was given lay below the first by more than the attempt's
+  relative-reduction tolerance (1e-10 by default), the
+  criterion under which L-BFGS-B reports convergence after a successful step.
+  A tight attempt starts at the coarse solution. When that solution is already
+  within rounding of the optimum no representable decrease is left, and the
+  last bits of the objective, which differ between platforms, decide whether
+  the line search then ends with status 0 or 52. Version 1.0.0 required
+  status 0 and refused such fits: CRAN's Linux arm64 check refused the ordinal
+  fit of `tests/package-smoke.R`, whose likelihood has a closed form.
+- Every other acceptance condition is unchanged: the independent stationarity
+  check, the comparison of restarts, the tight conditional mode, the bound
+  check and all tolerances. A status-52 attempt that made an unusable
+  evaluation, was given a lower objective beyond the tolerance or ended away
+  from its start stays incomplete, as does every other nonzero status.
+  `nlminb` attempts are not covered. A fit whose tight attempts all ended with
+  status 0 follows the path it followed in 1.0.0.
+- The record keeps the optimizer's own status. Each tight attempt carries
+  `line_search_stall`, with the decision and the measurements it read;
+  `stability$attempts_completed` stands beside `stability$optimizer_codes`;
+  the optimizer stage of `gt_diagnostics()` names a recognized stall in its
+  reason; and the printed fit status does not list one as a rejected attempt.
+  The boundary escape runs after a recognized stall as after status 0.
+
+## Bootstrap warm starts
+
+- `gt_bootstrap()` writes a discrete fit's warm start in the covariance
+  coordinates the refit controls select. Version 1.0.0 passed the estimates
+  on in the coordinates of the original fit. When `control` selected other
+  coordinates, or left them automatic for a fit that had named them, the
+  start did not fit the refit. Between variance and factor coordinates it
+  named parameters the refit does not have, so every refit stopped on its
+  start and no replicate was accepted. Between Cholesky and log-Cholesky
+  coordinates it denoted another covariance, and a negative logarithm read
+  as a factor diagonal lies outside the bounds, which stopped every refit
+  as well. The start now denotes the fitted covariance in the refit's
+  coordinates. Variances, factor diagonals and their logarithms are
+  converted; off-diagonal factor entries are the same in both factor
+  coordinates. A factor diagonal of zero, or one whose logarithm lies below
+  the lower bound of its log-Cholesky coordinate, starts at that bound: the
+  one `parameter_bounds` declares in the refit controls, or else the default.
+  Controls that keep the fit's coordinates, the default among
+  them, give the start of 1.0.0, and `warm_start = FALSE` is unchanged.
+
+## Tests and checks
+
+- `tests/package-discrete-backend.R` compares the conditional-mode penalty with
+  `1e100` through a ratio. CRAN's valgrind check of 1.0.0 failed on the exact
+  comparison: valgrind keeps no extended precision, and R's parser, which
+  accumulates a decimal literal in long double, reads `1e100` there one unit in
+  the last place away from the constant of a natively installed package.
+- `tests/package-discrete-safety.R` varies each condition of the stall rule
+  alone and runs two fits through an injected optimizer: one stalled at the
+  solution, accepted with the estimates of the ordinary fit, and one stalled
+  where a lower objective was on offer, refused.
+- `tests/package-bootstrap.R` writes warm starts between the three covariance
+  coordinate systems and, with `NOT_CRAN=true`, bootstraps one panel through
+  each of the six changes of coordinates from warm and from cold starts. It
+  also holds log-Cholesky starts at widened, tightened and partly declared
+  bounds.
+- The candidate workflow checks the exact archive on Linux arm64, in the
+  container CRAN's arm64 check uses, and runs the two changed test files under
+  valgrind on x86-64. The job requires a successful debugger exit and zero
+  errors in every Memcheck summary.
+- The installed tests are smaller at CRAN size. On 2026-12-07 win-builder's
+  Windows R-devel check of a 1.0.1 candidate ended with `Status: OK` after 844
+  seconds, 580 of them in the installed tests, against CRAN's allowance of ten
+  minutes; the same service had checked 1.0.0 in 580 seconds on 2026-11-01.
+  Without `NOT_CRAN=true`, eleven test files now announce one skip and stop,
+  `tests/package-bootstrap.R` runs one five-replicate bootstrap and its
+  repeat, and nine further files skip their longer comparisons. The other 33
+  files, among them the two named above, are unchanged (`tests/README.md`).
+  With `NOT_CRAN=true`, which the repository's validation sets on Linux, macOS
+  and Windows, every file runs as before.
+
+## Data retention, validation and reproducibility
+
+- With `retain = list(data = FALSE)`, the recorded call keeps formula syntax
+  for refitting with replacement data and drops any enclosed caller data.
+  The call recorded by `gt_preflight()` drops it as well, so a saved report
+  holds no copy of the data frame.
+- Fitting and preflight now give the same guidance for matrix-valued response
+  columns. Supply each outcome in its own named column for a joint analysis.
+  A column with one value per row, such as the one-column matrix `scale()`
+  returns, is fitted as in 1.0.0.
+- Reports include lme4 in their fitting-session and report-runtime version
+  tables. A missing fitting-session version stays unknown.
+- Seeded simulations and Gaussian retries preserve pending Box-Muller draws,
+  including across nested calls such as pilot studies and bootstrap refits.
+- A seeded call restores the caller's generator from the saved seed. With the
+  legacy `Rounding` sampler it no longer repeats R's warning, which stopped
+  the call and left the package's stream in place when warnings were errors.
+
+## Documentation
+
+- A quick-start vignette, `vignette("quick-start")`, runs one complete
+  analysis of the bundled hate-speech panel in five steps.
+- `docs/VALIDATION_SUMMARY.md` summarizes, by model family, what the
+  validation studies and the October 2026 qualification campaign checked and
+  how far each result reaches.
+- The README replaces the research-beta label with a statement of what
+  numerical acceptance does and does not establish, and of the interface kept
+  within the 1.x series. The statement names the confirmation each engine
+  applies to a stationary solution: an independent evaluation of the
+  likelihood, restarts, or both.
+
+# Gtheory4LLM 1.0.0
 
 This version retains the formula interface and historical
 release evidence while adding the capabilities below. No numerical acceptance

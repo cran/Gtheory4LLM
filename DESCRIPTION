@@ -1,7 +1,7 @@
 Package: Gtheory4LLM
 Type: Package
 Title: Generalizability Theory for LLM Subjective Tasks
-Version: 1.0.0
+Version: 1.0.1
 Authors@R: person("Jin", "Liu", email = "Veronica.Liu0206@gmail.com",
     role = c("aut", "cre", "cph"))
 Author: Jin Liu [aut, cre, cph]
@@ -59,6 +59,6 @@ Collate: 'design.R' 'batch.R' 'family.R' 'gaussian_retry.R'
         'discrete_simulation.R' 'categorical_targets.R'
         'visualization.R' 'report.R' 'examples.R'
 NeedsCompilation: yes
-Packaged: 2026-11-01 19:09:31 UTC; runner
+Packaged: 2026-12-08 00:25:05 UTC; runner
 Repository: CRAN
-Date/Publication: 2026-11-01 23:20:21 UTC
+Date/Publication: 2026-12-08 17:30:09 UTC

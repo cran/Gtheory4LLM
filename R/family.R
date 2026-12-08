@@ -72,6 +72,11 @@ print.gt_family <- function(x, ...) {
   for (outcome in outcomes) {
     spec <- families[[outcome]]
     x <- data[[outcome]]
+    # A dim attribute alone does not make a column matrix-valued: scale()
+    # returns one column. Refuse only more than one value per row.
+    if (!is.null(dim(x)) && length(x) != nrow(data))
+      stop("Outcome ", outcome, " must be a vector with one value per row. ",
+           "Use separate named columns for multiple outcomes.", call. = FALSE)
     if (!is.atomic(x) || anyNA(x)) stop("Outcome ", outcome, " contains missing or unsupported values.", call. = FALSE)
     if (spec$family == "gaussian") {
       if (!is.numeric(x) || any(!is.finite(x)) || length(unique(x)) < 2L)

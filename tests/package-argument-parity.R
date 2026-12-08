@@ -5,6 +5,14 @@
 # tells a user their design is ready and then fails at the expensive step. The
 # two paths now share one definition of these rules, and this test is what keeps
 # them sharing it.
+
+# CRAN's check farm allows a package ten minutes of checking, so this file runs
+# only when NOT_CRAN=true, which the repository's validation gates set
+# (tests/README.md). At CRAN size it announces the skip and stops.
+if (!identical(Sys.getenv("NOT_CRAN"), "true")) {
+  cat("SKIP: every check in this file (runs with NOT_CRAN=true)\n")
+  quit(save = "no", status = 0L)
+}
 library(Gtheory4LLM)
 
 expect <- function(condition, label) if (!isTRUE(condition)) stop("FAILED: ", label)
@@ -17,6 +25,28 @@ quiet <- gt_control(gaussian = list(check_hessian = FALSE))
 
 preflight_outcome <- function(...) outcome(gt_preflight(d, "score", design, ...))
 fit_outcome <- function(...) outcome(gt_fit(d, "score", design, ..., control = quiet))
+
+# A matrix inside one named outcome column is distinct from a joint model
+# with two named outcome columns.
+matrix_panel <- d
+matrix_panel$score <- I(cbind(d$score, d$score + 1))
+before <- outcome(gt_preflight(matrix_panel, score ~ item + rater))
+after <- outcome(gt_fit(matrix_panel, score ~ item + rater))
+expect(identical(before, after) && grepl("separate named columns", before, fixed = TRUE),
+       "preflight and fitting explain how to supply a matrix-valued outcome")
+# One value per row keeps its meaning under a dim attribute. scale() returns a
+# one-column matrix, and such a column fits as the vector it holds.
+vector_panel <- d
+vector_panel$score <- as.vector(scale(d$score))
+vector_fit <- gt_fit(vector_panel, "score", design, control = quiet)
+for (shaped in list(scale(d$score), matrix(vector_panel$score, ncol = 1L), array(vector_panel$score))) {
+  shaped_panel <- d
+  shaped_panel$score <- shaped
+  expect(identical(outcome(gt_preflight(shaped_panel, "score", design)), "accepted") &&
+           identical(gt_components(gt_fit(shaped_panel, "score", design, control = quiet)),
+                     gt_components(vector_fit)),
+         "an outcome column with one value per row and a dim attribute fits as its vector")
+}
 
 # --- Covariance requests -----------------------------------------------------
 covariance_requests <- list(
