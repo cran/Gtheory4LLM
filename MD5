@@ -1,6 +1,6 @@
-29c75628fe7f68df30ba359f1e8c0e85 *DESCRIPTION
+016bb9f27edc2767fea0f397660ada00 *DESCRIPTION
 7239d897d6f92c176c6c7b82e449ade0 *NAMESPACE
-373c5444c4e095e126ce2387d2b88b45 *NEWS.md
+54004ad6e20ec2b4051a402b2f2a8a0d *NEWS.md
 5e764550a9a6ff53cbe5e7e32358af65 *R/batch.R
 7d7f2a52328ad57580713116810c8537 *R/batch_reliability.R
 f2f6637ff09e9f243d93c853477f96db *R/bootstrap.R
@@ -36,7 +36,7 @@ f7d673d90e87b2be9f218eed0c21b6fa *R/report.R
 5f9ac4fe0685ade46a85d53ebee966a0 *R/selected_inverse.R
 b32bc8ebbfdab5eb7d993d5035dacc3a *R/simulation.R
 96ec4790984d13ff917cad5e31ff8773 *R/visualization.R
-d7ff20f2cc2b341bfeff72a1d7f29b20 *README.md
+3751bf639865c1b820ace2be9f39d98f *README.md
 29cf7d47d34a2b0e7ae0e2046f2d132b *build/partial.rdb
 f47111ad2569b33f90fcad291bb94d89 *build/vignette.rds
 f04bed9fa76236dba620df06effb4566 *inst/CITATION

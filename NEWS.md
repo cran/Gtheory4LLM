@@ -1,13 +1,20 @@
-# Gtheory4LLM 1.0.1
+# Gtheory4LLM 1.0.2
 
 <!-- release-identity:start -->
-Source version: **1.0.1**.
+Source version: **1.0.2**.
 For versioned archives, manuals and publication status, see the
 [repository manifest](https://github.com/Veronica0206/Gtheory4LLM/blob/main/artifacts/manifest.json)
 and [GitHub releases](https://github.com/Veronica0206/Gtheory4LLM/releases).
 These repository records are excluded from the package archive; this source
 version does not assert that a corresponding release has been published.
 <!-- release-identity:end -->
+
+This version changes the layout of the `Description` field in `DESCRIPTION`,
+so that the first page of the reference manual prints the paragraph flush on
+both sides. The field's wording, the package code, the tests and every
+estimate are those of 1.0.1.
+
+# Gtheory4LLM 1.0.1
 
 This maintenance version corrects the two additional issues CRAN reported for
 1.0.0, on Linux arm64 and under valgrind. One rule of the discrete engine
